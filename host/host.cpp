@@ -8,8 +8,8 @@ extern const wchar_t* ALREADY_INJECTED;
 extern const wchar_t* NEED_32_BIT;
 extern const wchar_t* NEED_64_BIT;
 extern const wchar_t* INJECT_FAILED;
+extern const wchar_t* TEXTHOOK_MISSING;
 extern const wchar_t* CONSOLE;
-extern const wchar_t* CLIPBOARD;
 
 namespace
 {
@@ -159,37 +159,8 @@ namespace Host
 
 		textThreadsByParams->try_emplace(console, console, HookParam{}, CONSOLE);
 		OnCreate(GetThread(console));
-		textThreadsByParams->try_emplace(clipboard, clipboard, HookParam{}, CLIPBOARD);
-		OnCreate(GetThread(clipboard));
 
 		CreatePipe();
-
-		static AutoHandle<> clipboardUpdate = CreateEventW(nullptr, FALSE, TRUE, NULL);
-		SetWindowsHookExW(WH_GETMESSAGE, [](int statusCode, WPARAM wParam, LPARAM lParam)
-		{
-			if (statusCode == HC_ACTION && wParam == PM_REMOVE && ((MSG*)lParam)->message == WM_CLIPBOARDUPDATE) SetEvent(clipboardUpdate);
-			return CallNextHookEx(NULL, statusCode, wParam, lParam);
-		}, NULL, GetCurrentThreadId());
-
-		WaitForSingleObject(clipboardUpdate, INFINITE); // Ignore clipboard text present at startup
-
-		std::thread([]
-		{
-			while (WaitForSingleObject(clipboardUpdate, INFINITE) == WAIT_OBJECT_0)
-			{
-				std::optional<std::wstring> clipboardText;
-				for (int retry = 0; !clipboardText && retry < 3; ++retry) // retry loop in case something else is using the clipboard
-				{
-					Sleep(10);
-					if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) continue;
-					if (!OpenClipboard(NULL)) continue;
-					if (AutoHandle<Functor<GlobalUnlock>> clipboard = GetClipboardData(CF_UNICODETEXT)) clipboardText = (wchar_t*)GlobalLock(clipboard);
-					CloseClipboard();
-				}
-				if (clipboardText) GetThread(clipboard).AddSentence(std::move(clipboardText.value()));
-			}
-			throw;
-		}).detach();
 	}
 
 	void InjectProcess(DWORD processId)
@@ -197,6 +168,8 @@ namespace Host
 		std::thread([processId]
 		{
 			if (processId == GetCurrentProcessId()) return;
+			static const std::wstring location = std::filesystem::path(GetModuleFilename().value()).replace_filename(ITH_DLL);
+			if (!std::filesystem::exists(location + L".dll")) return AddConsoleOutput(TEXTHOOK_MISSING);
 
 			WinMutex(ITH_HOOKMAN_MUTEX_ + std::to_wstring(processId));
 			if (GetLastError() == ERROR_ALREADY_EXISTS) return AddConsoleOutput(ALREADY_INJECTED);
@@ -208,7 +181,6 @@ namespace Host
 				IsWow64Process(process, &invalidProcess);
 				if (invalidProcess) return AddConsoleOutput(NEED_32_BIT);
 #endif
-				static std::wstring location = std::filesystem::path(GetModuleFilename().value()).replace_filename(ITH_DLL);
 				if (LPVOID remoteData = VirtualAllocEx(process, nullptr, (location.size() + 1) * sizeof(wchar_t), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))
 				{
 					WriteProcessMemory(process, remoteData, location.c_str(), (location.size() + 1) * sizeof(wchar_t), nullptr);
@@ -247,12 +219,6 @@ namespace Host
 	TextThread& GetThread(ThreadParam tp)
 	{
 		return textThreadsByParams->at(tp);
-	}
-
-	TextThread* GetThread(int64_t handle)
-	{
-		for (auto& [tp, thread] : textThreadsByParams.Acquire().contents) if (thread.handle == handle) return &thread;
-		return nullptr;	
 	}
 
 	void AddConsoleOutput(std::wstring text)

@@ -1,164 +1,262 @@
 #include "attachprocessdialog.h"
-#include <QtWinExtras/QtWin>
+#include "readerstyle.h"
+#include <QLabel>
+#include <QPainter>
+#include <QScrollBar>
+#include <QStyledItemDelegate>
+#include <QTimer>
+#include <QVBoxLayout>
 
 extern const char* SELECT_PROCESS;
 extern const char* ATTACH_INFO;
-extern const char* REFRESH;
-extern const char* HIDE_INCOMPATIBLE_ARCHITECTURE;
 extern const char* HIDE_NO_TITLE_PROCESS;
 
-ProcessInfo::ProcessInfo() : processId(0), is64Bit(false), isRenderer(false) {}
-
-ProcessInfo::ProcessInfo(DWORD pid, QString name, QString title, bool is64, HICON ic, bool renderer)
-	: processId(pid)
-	, processName(std::move(name))
-	, windowTitle(std::move(title))
-	, is64Bit(is64)
-	, isRenderer(renderer)
+namespace
 {
-	if (ic) {
-		icon = QIcon(QtWin::fromHICON(ic));
-		DestroyIcon(ic);
-	} else {
-		QPixmap transparent(16, 16);
-		transparent.fill(Qt::transparent);
-		icon = QIcon(transparent);
-	}
+	constexpr bool IS_64 = sizeof(void*) == 8;
+	enum Role { Id = Qt::UserRole, Is64, Windowed, Detail };
+
+	// ゲームの題名を大きく、実行ファイル名などを2行目に小さく描きます。
+	class ProcessDelegate final : public QStyledItemDelegate
+	{
+	public:
+		using QStyledItemDelegate::QStyledItemDelegate;
+
+		QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex&) const override
+		{
+			return { 200, option.fontMetrics.height() + QFontMetrics(smaller(option.font)).height() + 18 };
+		}
+
+		void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+		{
+			auto item = option;
+			initStyleOption(&item, index);
+			const auto icon = item.icon;
+			item.text.clear();
+			item.icon = QIcon();
+			item.features &= ~QStyleOptionViewItem::HasDecoration;
+			item.widget->style()->drawControl(QStyle::CE_ItemViewItem, &item, painter, item.widget);
+
+			painter->save();
+			const bool selected = item.state & QStyle::State_Selected;
+			auto area = item.rect.adjusted(12, 8, -12, -8);
+			icon.paint(painter, QRect(area.left(), item.rect.center().y() - 13, 28, 28));
+			area.setLeft(area.left() + 40);
+			painter->setPen(item.palette.color(selected ? QPalette::HighlightedText : QPalette::Text));
+			painter->drawText(area, Qt::AlignLeft | Qt::AlignTop,
+				item.fontMetrics.elidedText(index.data().toString(), Qt::ElideRight, area.width()));
+			const auto font = smaller(item.font);
+			painter->setFont(font);
+			if (!selected) painter->setPen(item.palette.color(QPalette::PlaceholderText));
+			painter->drawText(area, Qt::AlignLeft | Qt::AlignBottom,
+				QFontMetrics(font).elidedText(index.data(Detail).toString(), Qt::ElideRight, area.width()));
+			painter->restore();
+		}
+
+	private:
+		static QFont smaller(QFont font)
+		{
+			if (font.pointSizeF() > 0) font.setPointSizeF(font.pointSizeF() * .85);
+			else font.setPixelSize(font.pixelSize() * 85 / 100);
+			return font;
+		}
+	};
 }
 
-AttachProcessDialog::AttachProcessDialog(QWidget* parent, std::vector<ProcessInfo> processInfoList,
-	std::function<std::vector<ProcessInfo>()> refreshCallback) :
+AttachProcessDialog::AttachProcessDialog(QWidget* parent, std::vector<ProcessInfo> processes,
+	std::function<std::vector<ProcessInfo>()> read) :
 	QDialog(parent, Qt::WindowCloseButtonHint),
-	model(this),
-	processInfoList(processInfoList),
-	refreshCallback(refreshCallback)
+	model(this)
 {
-#ifdef _WIN64
-	isCurrentProcess64Bit = true;
-#else
-	isCurrentProcess64Bit = false;
-#endif
-
 	ui.setupUi(this);
 	setWindowTitle(SELECT_PROCESS);
-	ui.label->setText(ATTACH_INFO);
-	ui.refreshButton->setText(REFRESH);
-	ui.filterArchitectureCheckbox->setText(HIDE_INCOMPATIBLE_ARCHITECTURE);
+	ui.label->setWordWrap(true);
+	ui.processEdit->setPlaceholderText(u8"ゲーム名で絞り込む…");
+	ui.processEdit->setAccessibleName(u8"ゲーム名で絞り込む");
+	ui.processEdit->setClearButtonEnabled(true);
+	ui.processList->setAccessibleName(u8"起動中のゲーム");
 	ui.filterNoTitleCheckbox->setText(HIDE_NO_TITLE_PROCESS);
+	ui.filterNoTitleCheckbox->setChecked(true);
+	StyleCheckBoxes(this);
+	ui.buttonBox->button(QDialogButtonBox::Ok)->setDefault(true);
+	layout()->setContentsMargins(20, 18, 20, 18);
+	layout()->setSpacing(14);
+	resize(640, 500);
 	ui.processList->setModel(&model);
+	ui.processList->setItemDelegate(new ProcessDelegate(ui.processList));
+	ui.processList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+	ui.processList->verticalScrollBar()->setSingleStep(16);
+	ui.processList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
-	populateProcessList();
+	empty = new QLabel(ui.processList->viewport());
+	empty->setObjectName("emptyList");
+	empty->setAlignment(Qt::AlignCenter);
+	empty->setWordWrap(true);
+	empty->setTextFormat(Qt::PlainText);
+	empty->setAttribute(Qt::WA_TransparentForMouseEvents);
+	auto* center = new QVBoxLayout(ui.processList->viewport());
+	center->addWidget(empty);
+
+	updateList(processes);
+	// 前に読んだゲームは先頭にあるので、起動していれば選んだ状態で開きます。
+	if (!processes.empty() && processes.front().known && !ui.processList->isRowHidden(0)) select(0);
+	updateAction();
 
 	connect(ui.buttonBox, &QDialogButtonBox::accepted, this, &QDialog::accept);
 	connect(ui.buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
-
-	connect(ui.filterArchitectureCheckbox, &QCheckBox::stateChanged, [this](int) {
-		applyFilters();
+	connect(ui.filterNoTitleCheckbox, &QCheckBox::toggled, this, [this] { applyFilters(); });
+	connect(ui.processEdit, &QLineEdit::textChanged, this, [this] { applyFilters(); });
+	connect(ui.processList->selectionModel(), &QItemSelectionModel::currentChanged, this, [this](const QModelIndex& now) {
+		if (now.isValid() && now.data(Id).toUInt() != reviewed) notice.clear();
+		updateAction();
 	});
+	connect(ui.processList, &QListView::doubleClicked, this, [this] { accept(); });
 
-	connect(ui.filterNoTitleCheckbox, &QCheckBox::stateChanged, [this](int) {
-		applyFilters();
-	});
-
-	connect(ui.refreshButton, &QPushButton::clicked, [this]() {
-		if (this->refreshCallback) {
-			this->processInfoList = this->refreshCallback();
-			populateProcessList();
-			applyFilters();
-		}
-	});
-
-	connect(ui.processList, &QListView::clicked, [this](QModelIndex index)
+	if (read)
 	{
-		QVariant data = index.data(Qt::UserRole);
-		if (data.isValid()) {
-			ui.processEdit->setText(QString::number(data.toUInt()));
-		}
-	});
-	connect(ui.processList, &QListView::doubleClicked, this, &QDialog::accept);
-	connect(ui.processEdit, &QLineEdit::textEdited, [this](QString) {
-		applyFilters();
-	});
-	connect(ui.processEdit, &QLineEdit::returnPressed, this, &QDialog::accept);
-}
-
-DWORD AttachProcessDialog::SelectedProcessId()
-{
-	QString pidText = ui.processEdit->text().trimmed();
-	if (pidText.isEmpty()) return 0;
-
-	bool ok = false;
-	DWORD pid = 0;
-
-	if (pidText.startsWith("0x", Qt::CaseInsensitive)) {
-		pid = pidText.toULong(&ok, 16);
-		if (ok) return pid;
+		auto* timer = new QTimer(this);
+		connect(timer, &QTimer::timeout, this, [this, read] { updateList(read()); });
+		timer->start(1500);
 	}
-
-	pid = pidText.toULong(&ok, 10);
-	if (ok) return pid;
-
-	pid = pidText.toULong(&ok, 16);
-	if (ok) return pid;
-
-	return 0;
 }
 
-void AttachProcessDialog::populateProcessList()
+// 一覧にないゲームは、番号(プロセスID)を直接入力して選べます。
+DWORD AttachProcessDialog::typedId() const
 {
-	ui.processList->setUpdatesEnabled(false);
-	model.removeRows(0, model.rowCount());
+	const auto text = ui.processEdit->text().trimmed();
+	const bool hex = text.startsWith("0x", Qt::CaseInsensitive);
+	bool valid = false;
+	const auto id = text.toULong(&valid, hex ? 16 : 10);
+	return valid ? id : 0;
+}
 
-	for (const auto& info : processInfoList)
+DWORD AttachProcessDialog::SelectedProcessId() const
+{
+	const auto current = ui.processList->currentIndex();
+	if (current.isValid()) return current.data(Id).toUInt();
+	return visible ? 0 : typedId();
+}
+
+int AttachProcessDialog::rowOf(DWORD processId) const
+{
+	for (int i = 0; processId && i < model.rowCount(); ++i)
+		if (model.item(i)->data(Id).toUInt() == processId) return i;
+	return -1;
+}
+
+void AttachProcessDialog::select(int row)
+{
+	const auto index = row < 0 ? QModelIndex() : model.index(row, 0);
+	ui.processList->setCurrentIndex(index);
+	if (index.isValid()) ui.processList->scrollTo(index);
+}
+
+bool AttachProcessDialog::needsOtherEdition() const
+{
+	const int row = rowOf(SelectedProcessId());
+	return row >= 0 && model.item(row)->data(Is64).toBool() != IS_64;
+}
+
+void AttachProcessDialog::updateAction()
+{
+	auto* action = ui.buttonBox->button(QDialogButtonBox::Ok);
+	const bool other = needsOtherEdition();
+	action->setEnabled(SelectedProcessId() != 0);
+	action->setText(other ? u8"対応版を開く" : u8"決定");
+	ui.label->setText(!notice.isEmpty() ? notice : other ? QString(u8"%1ビットのゲームです。次に開く専用の画面でも「決定」を押してください。")
+		.arg(IS_64 ? 32 : 64) : QString(ATTACH_INFO));
+}
+
+void AttachProcessDialog::accept()
+{
+	if (SelectedProcessId()) QDialog::accept();
+}
+
+// 別の版で選ばれた行を表示します。ここでは接続せず、利用者の確認を待ちます。
+void AttachProcessDialog::reviewSelection(DWORD processId)
+{
+	const int row = rowOf(processId);
+	const bool found = row >= 0 && model.item(row)->data(Is64).toBool() == IS_64;
+	reviewed = found ? processId : 0;
+	notice = found ? u8"選んだゲームを引き継ぎました。ゲーム名を確かめて「決定」を押してください。"
+		: u8"選んだゲームが見つかりません。起動しているか確かめて、選び直してください。";
+	ui.processEdit->clear();
+	applyFilters();
+	select(found ? row : -1);
+	updateAction();
+}
+
+// 変わった行だけを書き換え、選択とスクロールの位置を保ちます。新しいゲームは末尾に足します。
+void AttachProcessDialog::updateList(const std::vector<ProcessInfo>& processes)
+{
+	const auto selected = ui.processList->currentIndex().data(Id).toUInt();
+	QHash<DWORD, const ProcessInfo*> running;
+	for (const auto& info : processes) running.insert(info.processId, &info);
+	bool changed = false;
+	// 終了したゲームが選ばれていたら、隣の行に移さず選択を外します。
+	if (selected && !running.contains(selected)) select(-1);
+	for (int i = model.rowCount() - 1; i >= 0; --i)
+		if (!running.contains(model.item(i)->data(Id).toUInt()))
+		{
+			model.removeRow(i);
+			changed = true;
+		}
+	for (const auto& info : processes)
 	{
-		QString platform = info.is64Bit ? "x64" : "x86";
-		QString titlePart = info.windowTitle.isEmpty() ? "" : QString(" - %1").arg(info.windowTitle);
-		QString rendererPart = info.isRenderer ? " [renderer]" : "";
-
-		QString displayText = QString("%1 [%2]%3%4 (PID: %5)")
-			.arg(info.processName)
-			.arg(platform)
-			.arg(rendererPart)
-			.arg(titlePart)
-			.arg(info.processId);
-
-		auto item = new QStandardItem(info.icon, displayText);
-		item->setData(static_cast<unsigned int>(info.processId), Qt::UserRole);
-		item->setData(info.is64Bit, Qt::UserRole + 1);
-		item->setData(info.windowTitle, Qt::UserRole + 2);
-		item->setData(info.isRenderer, Qt::UserRole + 3);
+		const auto title = info.windowTitle.isEmpty() ? info.processName : info.windowTitle;
+		QStringList detail;
+		if (!info.windowTitle.isEmpty()) detail << info.processName;
+		detail << (info.is64Bit ? u8"64ビット" : u8"32ビット");
+		if (info.isRenderer) detail << u8"描画用";
+		else if (info.windowTitle.isEmpty()) detail << u8"ウィンドウなし";
+		if (info.known) detail << u8"前に読んだゲーム";
+		const auto line = detail.join(u8"　");
+		const int row = rowOf(info.processId);
+		auto* item = row >= 0 ? model.item(row) : new QStandardItem;
+		if (row >= 0 && item->text() == title && item->data(Detail).toString() == line) continue;
+		changed = true;
+		item->setText(title);
+		item->setIcon(info.icon);
 		item->setEditable(false);
-		model.appendRow(item);
+		item->setToolTip(QString(u8"%1\nプロセスID: %2").arg(info.path.isEmpty() ? info.processName : info.path).arg(info.processId));
+		item->setData(uint(info.processId), Id);
+		item->setData(info.is64Bit, Is64);
+		item->setData(!info.windowTitle.isEmpty() || info.isRenderer, Windowed);
+		item->setData(line, Detail);
+		if (row < 0) model.appendRow(item);
 	}
-
-	ui.processList->setUpdatesEnabled(true);
+	if (changed || !visible) applyFilters();
 }
 
 void AttachProcessDialog::applyFilters()
 {
-	QString filter = ui.processEdit->text().trimmed();
-	bool filterArchitecture = ui.filterArchitectureCheckbox->isChecked();
-	bool filterNoTitle = ui.filterNoTitleCheckbox->isChecked();
-
+	const auto filter = ui.processEdit->text().trimmed();
+	const auto typed = typedId();
+	const bool windowOnly = ui.filterNoTitleCheckbox->isChecked();
+	int exact = -1, only = -1;
+	visible = 0;
 	for (int i = 0; i < model.rowCount(); ++i)
 	{
-		auto item = model.item(i);
-		QString displayText = item->text();
-		DWORD pid = item->data(Qt::UserRole).toUInt();
-		bool is64Bit = item->data(Qt::UserRole + 1).toBool();
-		QString windowTitle = item->data(Qt::UserRole + 2).toString();
-		bool isRenderer = item->data(Qt::UserRole + 3).toBool();
-
-		bool matchesFilter = filter.isEmpty() ||
-							displayText.contains(filter, Qt::CaseInsensitive) ||
-							QString::number(pid, 16).contains(filter, Qt::CaseInsensitive) ||
-							QString::number(pid, 10).contains(filter, Qt::CaseInsensitive);
-
-		bool matchesArchitecture = !filterArchitecture || (is64Bit == isCurrentProcess64Bit);
-		// renderers own no window, so the no-title filter must not hide them
-		bool matchesTitle = !filterNoTitle || !windowTitle.isEmpty() || isRenderer;
-
-		ui.processList->setRowHidden(i, !(matchesFilter && matchesArchitecture && matchesTitle));
+		const auto* item = model.item(i);
+		const auto id = item->data(Id).toUInt();
+		// 番号をちょうど入力したときと、引き継いだ候補は、ウィンドウがなくても表示します。
+		const bool named = typed && id == typed;
+		const bool matches = filter.isEmpty() || item->text().contains(filter, Qt::CaseInsensitive)
+			|| item->data(Detail).toString().contains(filter, Qt::CaseInsensitive);
+		const bool show = named || (matches && (!windowOnly || item->data(Windowed).toBool() || id == reviewed));
+		ui.processList->setRowHidden(i, !show);
+		if (!show) continue;
+		if (named) exact = i;
+		only = i;
+		++visible;
 	}
+	const auto current = ui.processList->currentIndex();
+	if (exact >= 0) select(exact);
+	else if (!filter.isEmpty() && visible == 1) select(only);
+	else if (current.isValid() && ui.processList->isRowHidden(current.row())) select(-1);
+	empty->setVisible(!visible);
+	empty->setText(typed ? QString(u8"番号%1のプログラムを直接選びます。").arg(typed)
+		: !filter.isEmpty() ? QString(u8"「%1」に合うゲームは起動していません。").arg(filter)
+		: QString(u8"ゲームを起動すると、ここに表示されます。"));
+	updateAction();
 }
-

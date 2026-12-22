@@ -17,13 +17,13 @@ namespace
 		__except (EXCEPTION_EXECUTE_HANDLER) { return "Could not find"; }
 	}
 
-	thread_local std::wstring lastError = L"Unknown error";
+	thread_local std::wstring lastError = L"原因不明のエラーが発生しました。";
 
 	__declspec(noreturn) void Terminate()
 	{
 		WaitForSingleObject(CreateThread(nullptr, 0, [](void* lastError) -> DWORD
 		{
-			MessageBoxW(NULL, (wchar_t*)lastError, L"Textractor ERROR", MB_ICONERROR); // might fail to display if called in main thread and exception was in main event loop
+			MessageBoxW(NULL, (wchar_t*)lastError, L"MojiChanのエラー", MB_ICONERROR); // might fail to display if called in main thread and exception was in main event loop
 			abort();
 		}, lastError.data(), 0, nullptr), INFINITE);
 	}
@@ -37,19 +37,19 @@ namespace
 
 		std::wstringstream errorMsg;
 		errorMsg << std::uppercase << std::hex <<
-			L"Error code: " << exception->ExceptionRecord->ExceptionCode << std::endl <<
-			L"Error address: " << exception->ExceptionRecord->ExceptionAddress << std::endl <<
-			L"Error in module: " << GetModuleFilename((HMODULE)info.AllocationBase).value_or(L"Could not find") << std::endl <<
-			L"Additional info: " << info.AllocationBase << std::endl;
+			L"エラーコード　" << exception->ExceptionRecord->ExceptionCode << std::endl <<
+			L"発生したアドレス　" << exception->ExceptionRecord->ExceptionAddress << std::endl <<
+			L"発生したモジュール　" << GetModuleFilename((HMODULE)info.AllocationBase).value_or(L"不明") << std::endl <<
+			L"追加情報　" << info.AllocationBase << std::endl;
 
 		if (exception->ExceptionRecord->ExceptionCode == 0xE06D7363)
 		{
-			if (char* info = GetCppExceptionInfo(exception)) errorMsg << L"Additional info: " << info << std::endl;
-			if (const char* info = GetCppExceptionMessage(exception)) errorMsg << L"Additional info: " << info << std::endl;
+			if (char* info = GetCppExceptionInfo(exception)) errorMsg << L"追加情報　" << info << std::endl;
+			if (const char* info = GetCppExceptionMessage(exception)) errorMsg << L"追加情報　" << info << std::endl;
 		}
 
 		for (int i = 0; i < exception->ExceptionRecord->NumberParameters; ++i)
-			errorMsg << L"Additional info: " << exception->ExceptionRecord->ExceptionInformation[i] << std::endl;
+			errorMsg << L"追加情報　" << exception->ExceptionRecord->ExceptionInformation[i] << std::endl;
 
 		lastError = errorMsg.str();
 		return EXCEPTION_CONTINUE_SEARCH;

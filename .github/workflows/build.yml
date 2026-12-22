@@ -1,184 +1,58 @@
-name: Build and Release
+name: Windowsビルドの確認
 
 on:
-  push:
-    branches:
-      - x221Mod
-      - x221Mod_qt6
-    tags:
-      - 'v*'
   workflow_dispatch:
-    inputs:
-      release_tag:
-        required: false
-        default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 env:
-  VARIANT: ''
   QT_VERSION: '5.13.2'
 
 jobs:
   build:
-    name: Build (${{ matrix.name }})
     runs-on: windows-2022
-
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: v142 (VS2019 toolset)
-            toolset: v142
-            suffix: ''
-
-          - name: v143 (VS2022)
-            toolset: v143
-            suffix: _msvc22
+          - platform: Win32
+            kit: win32_msvc2017
+            folder: msvc2017
+          - platform: x64
+            kit: win64_msvc2017_64
+            folder: msvc2017_64
 
     steps:
-      - name: Checkout repository with submodules
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           submodules: recursive
-          path: Textractor
+          persist-credentials: false
 
-      - name: Compute version
-        id: ver
-        shell: pwsh
-        run: |
-          if ('${{ github.event.inputs.release_tag }}' -ne '') {
-            $base = '${{ github.event.inputs.release_tag }}' -replace '^v', ''
-          } elseif ($env:GITHUB_REF_TYPE -eq 'tag') {
-            $base = $env:GITHUB_REF_NAME -replace '^v', ''
-          } else {
-            $base = Get-Date -Format 'yyMMdd'
-          }
-          $variant = $env:VARIANT
-          if ($variant -and $base.Contains($variant)) { $variant = '' }
-          $version = $base + $variant + '${{ matrix.suffix }}'
-          "APP_VERSION=$version" >> $env:GITHUB_ENV
-          "version=$version" >> $env:GITHUB_OUTPUT
-          Write-Host "APP_VERSION = $version"
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Cache Qt
-        id: qt-cache
-        uses: actions/cache@v4
-        with:
-          path: C:\Qt
-          key: qt-${{ env.QT_VERSION }}-msvc2017-v1
-
-      - name: Install aqtinstall & Qt ${{ env.QT_VERSION }}
-        if: steps.qt-cache.outputs.cache-hit != 'true'
-        shell: pwsh
+      - name: Qtの開発キットを準備
         run: |
-          python -m pip install --disable-pip-version-check aqtinstall
-          # Win32 (msvc2017)
-          python -m aqt install-qt windows desktop $env:QT_VERSION win32_msvc2017 --outputdir C:\Qt
-          # x64 (msvc2017_64)
-          python -m aqt install-qt windows desktop $env:QT_VERSION win64_msvc2017_64 --outputdir C:\Qt
+          python -m pip install aqtinstall
+          python -m aqt install-qt windows desktop $env:QT_VERSION ${{ matrix.kit }} --outputdir C:\Qt
 
-      - name: Copy Translation Files
-        shell: pwsh
-        run: |
-          $langs = @('zh_CN', 'pt_BR', 'tr')
-          foreach ($qtDir in @("C:\Qt\$env:QT_VERSION\msvc2017", "C:\Qt\$env:QT_VERSION\msvc2017_64")) {
-            foreach ($lang in $langs) {
-              Copy-Item "$env:GITHUB_WORKSPACE\Textractor\languages\qtbase_$lang.qm" "$qtDir\translations\" -Force
-            }
-          }
-
-      - name: Build x86 and x64
+      - name: 画面と日本語の受信処理を合成文でテスト
         shell: cmd
         run: |
-          set "SRC=%GITHUB_WORKSPACE%\Textractor"
-          if not exist "%GITHUB_WORKSPACE%\build\x86" mkdir "%GITHUB_WORKSPACE%\build\x86"
-          if not exist "%GITHUB_WORKSPACE%\build\x64" mkdir "%GITHUB_WORKSPACE%\build\x64"
+          set "KIT=C:\Qt\%QT_VERSION%\${{ matrix.folder }}"
+          set "PATH=%KIT%\bin;%PATH%"
+          set "QT_PLUGIN_PATH=%KIT%\plugins"
+          cmake -S test\reader -B out\checks -G "Visual Studio 17 2022" -A ${{ matrix.platform }} -T v143 -DQt5_DIR="%KIT%\lib\cmake\Qt5"
+          if errorlevel 1 exit /b 1
+          cmake --build out\checks --config Release --parallel 2
+          if errorlevel 1 exit /b 1
+          ctest --test-dir out\checks -C Release --output-on-failure --timeout 25
 
-          cd /d "%GITHUB_WORKSPACE%\build\x86"
-          cmake -G "Visual Studio 17 2022" -A Win32 -T ${{ matrix.toolset }} -DQt5_DIR="C:\Qt\%QT_VERSION%\msvc2017\lib\cmake\Qt5" -DCMAKE_BUILD_TYPE=Release -DVERSION=%APP_VERSION% "%SRC%"
-          if errorlevel 1 exit /b 1
-          cmake --build . --config Release -j 1
-          if errorlevel 1 exit /b 1
-
-          cd /d "%GITHUB_WORKSPACE%\build\x64"
-          cmake -G "Visual Studio 17 2022" -A x64 -T ${{ matrix.toolset }} -DQt5_DIR="C:\Qt\%QT_VERSION%\msvc2017_64\lib\cmake\Qt5" -DCMAKE_BUILD_TYPE=Release -DVERSION=%APP_VERSION% "%SRC%"
-          if errorlevel 1 exit /b 1
-          cmake --build . --config Release -j 1
-          if errorlevel 1 exit /b 1
-
-      - name: Package Artifacts
-        shell: pwsh
+      - name: 主要なプログラムをビルド
+        shell: cmd
         run: |
-          $root = $env:GITHUB_WORKSPACE
-          $builds = "$root\Textractor\builds"
-          $pkg = "$root\pkg"
-
-          Remove-Item -Recurse -Force $pkg -ErrorAction SilentlyContinue
-          New-Item -ItemType Directory -Force -Path "$pkg\x86", "$pkg\x64" | Out-Null
-          Copy-Item "$builds\Release_x86\*" "$pkg\x86\" -Recurse -Force
-          Copy-Item "$builds\Release_x64\*" "$pkg\x64\" -Recurse -Force
-          Copy-Item "$root\Textractor\INSTALL_THIS_UNICODE_FONT.ttf" "$pkg\" -Force
-
-          $junk = Get-ChildItem $pkg -Recurse -File | Where-Object { $_.Extension -in @('.exp', '.lib') }
-          $junk | Remove-Item -Force
-          Write-Host "stripped $($junk.Count) .lib/.exp files"
-
-          7z a -mx9 "$root\Textractor_$($env:APP_VERSION).7z" "$pkg\*"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          Remove-Item -Recurse -Force $pkg
-
-          $hookDir = "$root\hook"
-          New-Item -ItemType Directory -Force -Path "$hookDir\x86", "$hookDir\x64" | Out-Null
-          Copy-Item "$builds\Release_x86\texthook.dll" "$hookDir\x86\" -Force
-          Copy-Item "$builds\Release_x64\texthook.dll" "$hookDir\x64\" -Force
-          7z a -mx9 "$root\texthook_$($env:APP_VERSION).7z" "$hookDir\*"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          Remove-Item -Recurse -Force $hookDir
-
-      - name: Upload Textractor Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Textractor_${{ steps.ver.outputs.version }}
-          path: Textractor_*.7z
-          if-no-files-found: error
-
-      - name: Upload texthook Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: texthook_${{ steps.ver.outputs.version }}
-          path: texthook_*.7z
-          if-no-files-found: error
-
-  release:
-    name: Publish Release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/') || github.event.inputs.release_tag
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download all workflow artifacts
-        uses: actions/download-artifact@v4
-        with:
-          merge-multiple: true
-
-      - name: Display structure of downloaded files
-        run: ls -l
-
-      - name: Publish Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.event.inputs.release_tag || github.ref_name }}
-          name: "Textractor ${{ github.event.inputs.release_tag || github.ref_name }}"
-          files: |
-            Textractor_*.7z
-            texthook_*.7z
-          generate_release_notes: false
-          prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          cmake -S . -B out\ci -G "Visual Studio 17 2022" -A ${{ matrix.platform }} -T v143 -DQt5_DIR="C:\Qt\%QT_VERSION%\${{ matrix.folder }}\lib\cmake\Qt5" -DCMAKE_BUILD_TYPE=Release
+          if errorlevel 1 exit /b 1
+          cmake --build out\ci --config Release --target MojiChan texthook --parallel 2

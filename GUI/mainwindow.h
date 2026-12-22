@@ -9,4 +9,5 @@ public:
 	~MainWindow();
 private:
 	void closeEvent(QCloseEvent*);
+	bool nativeEvent(const QByteArray& type, void* message, long* result) override;
 };

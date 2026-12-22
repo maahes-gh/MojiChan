@@ -1,62 +1,32 @@
-macro(msvc_registry_search)
-	if(NOT DEFINED Qt5_DIR)
-		if (NOT EXISTS ${QT_ROOT})
-			# look for user-registry pointing to qtcreator
-			get_filename_component(QT_ROOT [HKEY_CURRENT_USER\\Software\\Classes\\Applications\\QtProject.QtCreator.pro\\shell\\Open\\Command] PATH)
+# Qt5_DIRやCMAKE_PREFIX_PATHが指定されたときは、CMake標準の検索順を優先する。
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(_qt_kit msvc2017_64)
+else()
+    set(_qt_kit msvc2017)
+endif()
 
-			# get root path
-			string(REPLACE "/Tools" ";" QT_ROOT "${QT_ROOT}")
-			list(GET QT_ROOT 0 QT_ROOT)
-		endif()
+set(_qt_locations)
+if(QT_ROOT)
+    list(APPEND _qt_locations "${QT_ROOT}/5.13.2/${_qt_kit}")
+endif()
+list(APPEND _qt_locations
+    "${CMAKE_SOURCE_DIR}/out/Qt/5.13.2/${_qt_kit}"
+    "C:/Qt/5.13.2/${_qt_kit}"
+)
 
-		set(QT_VERSION 5.13.2)
-		set(QT_MSVC 2019)
+find_package(Qt5 5.13 CONFIG REQUIRED COMPONENTS Core Widgets WinExtras
+    PATHS ${_qt_locations})
+set(CMAKE_INCLUDE_CURRENT_DIR ON)
+set(CMAKE_AUTOUIC ON)
 
-		if(QT_MSVC)
-			if(CMAKE_CL_64)
-				SET(QT_SUFFIX "_64")
-			else()
-				set(QT_SUFFIX "")
-			endif()
-			set(Qt5_DIR "${QT_VERSION}/msvc2017${QT_SUFFIX}/lib/cmake/Qt5")
-		endif()
-	endif()
-endmacro()
-
-macro(find_qt5)
-	set(CMAKE_INCLUDE_CURRENT_DIR ON)
-	#set(CMAKE_AUTOMOC ON)
-	set(CMAKE_AUTOUIC ON)
-	#add_definitions(-DQT_DEPRECATED_WARNINGS -DQT_DISABLE_DEPRECATED_BEFORE=0x060000)
-	if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-		set(Qt5_DIR "C:/Qt/5.13.2/msvc2017_64/lib/cmake/Qt5")
-	else()
-		set(Qt5_DIR "C:/Qt/5.13.2/msvc2017/lib/cmake/Qt5")
-	endif()
-	find_package(Qt5 COMPONENTS ${ARGN})
-
-	if(Qt5_FOUND)
-		if(WIN32 AND TARGET Qt5::qmake AND NOT TARGET Qt5::windeployqt)
-			get_target_property(_qt5_qmake_location Qt5::qmake IMPORTED_LOCATION)
-
-			execute_process(
-				COMMAND "${_qt5_qmake_location}" -query QT_INSTALL_PREFIX
-				RESULT_VARIABLE return_code
-				OUTPUT_VARIABLE qt5_install_prefix
-				OUTPUT_STRIP_TRAILING_WHITESPACE
-			)
-
-			set(imported_location "${qt5_install_prefix}/bin/windeployqt.exe")
-
-			if(EXISTS ${imported_location})
-				add_executable(Qt5::windeployqt IMPORTED)
-
-				set_target_properties(Qt5::windeployqt PROPERTIES
-					IMPORTED_LOCATION ${imported_location}
-				)
-			endif()
-		endif()
-	else()
-		message(FATAL_ERROR "Cannot find QT5!")
-	endif()
-endmacro(find_qt5)
+# 使用中のQtと同じキットの配布ツールを使う。
+get_target_property(_qt_qmake Qt5::qmake IMPORTED_LOCATION)
+get_filename_component(_qt_bin "${_qt_qmake}" DIRECTORY)
+get_filename_component(qt5_install_prefix "${_qt_bin}" DIRECTORY)
+if(NOT TARGET Qt5::windeployqt)
+    if(NOT EXISTS "${_qt_bin}/windeployqt.exe")
+        message(FATAL_ERROR "Qtの配布ツールが見つかりません: ${_qt_bin}/windeployqt.exe")
+    endif()
+    add_executable(Qt5::windeployqt IMPORTED)
+    set_target_properties(Qt5::windeployqt PROPERTIES IMPORTED_LOCATION "${_qt_bin}/windeployqt.exe")
+endif()

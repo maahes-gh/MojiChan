@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.16)
+project(AttachTests LANGUAGES CXX)
+# 本体と一緒には配布しません。接続テストのときだけビルドします。
+add_executable(SampleGame main.cpp)
+target_compile_features(SampleGame PRIVATE cxx_std_17)
+target_compile_options(SampleGame PRIVATE /utf-8 /W4)
+target_link_libraries(SampleGame PRIVATE gdi32)
+
+set(root "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+add_executable(AttachTests attach_test.cpp "${root}/host/host.cpp" "${root}/host/hookcode.cpp" "${root}/host/textthread.cpp" "${root}/text.cpp")
+target_compile_features(AttachTests PRIVATE cxx_std_17)
+target_compile_options(AttachTests PRIVATE /utf-8)
+target_compile_definitions(AttachTests PRIVATE UNICODE _UNICODE)
+target_include_directories(AttachTests PRIVATE "${root}/include" "${root}/host")
+target_precompile_headers(AttachTests PRIVATE "${root}/include/common.h")

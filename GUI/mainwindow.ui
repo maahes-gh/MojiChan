@@ -2,102 +2,66 @@
 <ui version="4.0">
  <class>MainWindow</class>
  <widget class="QMainWindow" name="MainWindow">
-  <property name="geometry">
-   <rect>
-    <x>0</x>
-    <y>0</y>
-    <width>1000</width>
-    <height>600</height>
-   </rect>
-  </property>
-  <property name="windowTitle">
-   <string>Textractor</string>
-  </property>
-  <property name="styleSheet">
-   <string notr="true">
-       QPushButton, QComboBox
-       {
-       padding-top: 3px;
-       padding-bottom: 3px;
-       padding-right: 5px;
-       padding-left: 5px;
-       text-align: left;
-       }
-     </string>
-  </property>
-  <widget class="QWidget" name="centralWidget">
-   <layout class="QHBoxLayout">
+  <property name="geometry"><rect><x>0</x><y>0</y><width>900</width><height>570</height></rect></property>
+  <property name="windowTitle"><string>MojiChan</string></property>
+  <widget class="ReaderSurface" name="centralWidget">
+   <layout class="QVBoxLayout" name="readerLayout" stretch="0,0,1,0">
+    <property name="spacing"><number>12</number></property>
     <item>
-     <widget class="QFrame" name="processFrame">
-      <property name="enabled">
-       <bool>true</bool>
-      </property>
-      <layout class="QVBoxLayout" name="processLayout">
-       <property name="leftMargin">
-        <number>0</number>
-       </property>
-       <property name="topMargin">
-        <number>0</number>
-       </property>
-       <property name="rightMargin">
-        <number>0</number>
-       </property>
-       <property name="bottomMargin">
-        <number>0</number>
-       </property>
-       <item>
-        <widget class="QComboBox" name="processCombo">
-         <property name="editable">
-          <bool>false</bool>
-         </property>
-         <property name="insertPolicy">
-          <enum>QComboBox::InsertAtBottom</enum>
-         </property>
-         <property name="sizeAdjustPolicy">
-          <enum>QComboBox::AdjustToContents</enum>
-         </property>
-        </widget>
-       </item>
-      </layout>
+     <layout class="QHBoxLayout" name="gameBar" stretch="0,0,1,0,0,0,0">
+      <item><widget class="QLabel" name="wordmark"><property name="accessibleName"><string>MojiChan</string></property><property name="textFormat"><enum>Qt::RichText</enum></property></widget></item>
+      <item><widget class="QLabel" name="gameLabel"><property name="text"><string>ゲーム</string></property><property name="buddy"><cstring>processCombo</cstring></property></widget></item>
+      <item><widget class="ReaderComboBox" name="processCombo"><property name="accessibleName"><string>選んでいるゲーム</string></property></widget></item>
+      <item><widget class="QPushButton" name="attachButton"><property name="text"><string>ゲームを選択</string></property></widget></item>
+      <item><widget class="QPushButton" name="detachButton"><property name="text"><string>切断</string></property></widget></item>
+      <item><widget class="QPushButton" name="advancedButton"><property name="text"><string>詳細</string></property></widget></item>
+      <item><widget class="QPushButton" name="settingsButton"><property name="text"><string>設定</string></property></widget></item>
+     </layout>
+    </item>
+    <item>
+     <layout class="QHBoxLayout" name="sourceBar" stretch="0,1,0,0">
+      <item><widget class="QLabel" name="sourceLabel"><property name="text"><string>抽出元</string></property><property name="buddy"><cstring>ttCombo</cstring></property></widget></item>
+      <item><widget class="ReaderComboBox" name="ttCombo"><property name="maxVisibleItems"><number>16</number></property></widget></item>
+      <item><widget class="QPushButton" name="recommendButton"><property name="text"><string>おすすめを選ぶ</string></property>
+       <property name="toolTip"><string>物語の本文と判定した抽出元に切り替えます。</string></property>
+      </widget></item>
+      <item><widget class="QPushButton" name="showAllButton"><property name="text"><string>すべて表示</string></property><property name="checkable"><bool>true</bool></property>
+       <property name="toolTip"><string>重複や文字化けで隠した抽出元も一覧に出します。もう一度押すと隠します。</string></property>
+      </widget></item>
+     </layout>
+    </item>
+    <item>
+     <widget class="QPlainTextEdit" name="textOutput">
+      <property name="accessibleName"><string>抽出履歴</string></property>
+      <property name="contextMenuPolicy"><enum>Qt::CustomContextMenu</enum></property>
+      <property name="undoRedoEnabled"><bool>false</bool></property>
+      <property name="readOnly"><bool>true</bool></property>
+      <property name="placeholderText"><string>上の「ゲームを選択」を押して、起動中のゲームを選んでください。</string></property>
      </widget>
     </item>
     <item>
-     <layout class="QVBoxLayout">
-      <item>
-       <widget class="QComboBox" name="ttCombo">
-        <property name="editable">
-         <bool>false</bool>
-        </property>
-        <property name="maxVisibleItems">
-         <number>50</number>
-        </property>
-       </widget>
-      </item>
-      <item>
-       <widget class="QPlainTextEdit" name="textOutput">
-        <property name="font">
-         <font>
-          <family>Arial Unicode MS</family>
-          <pointsize>13</pointsize>
-         </font>
-        </property>
-        <property name="contextMenuPolicy">
-         <enum>Qt::CustomContextMenu</enum>
-        </property>
-        <property name="undoRedoEnabled">
-         <bool>false</bool>
-        </property>
-        <property name="readOnly">
-         <bool>true</bool>
-        </property>
-       </widget>
-      </item>
+     <layout class="QHBoxLayout" name="readerBar" stretch="0,0,0,0,1,0,0">
+      <item><widget class="QPushButton" name="smallerButton"><property name="text"><string>−</string></property><property name="toolTip"><string>文字を小さくする</string></property></widget></item>
+      <item><widget class="QLabel" name="fontSize"><property name="alignment"><set>Qt::AlignCenter</set></property></widget></item>
+      <item><widget class="QPushButton" name="largerButton"><property name="text"><string>+</string></property><property name="toolTip"><string>文字を大きくする</string></property></widget></item>
+      <item><widget class="QCheckBox" name="darkBox"><property name="text"><string>ダークモード</string></property></widget></item>
+      <item><widget class="QLabel" name="statusLabel"><property name="textFormat"><enum>Qt::PlainText</enum></property><property name="alignment"><set>Qt::AlignRight|Qt::AlignVCenter</set></property></widget></item>
+      <item><widget class="QCheckBox" name="autoCopyBox">
+       <property name="text"><string>自動コピー</string></property>
+       <property name="toolTip"><string>新しい文章が届くたびにクリップボードへコピーします。前のコピー内容は上書きされます。</string></property>
+      </widget></item>
+      <item><widget class="QPushButton" name="saveButton"><property name="text"><string>履歴を保存</string></property>
+       <property name="toolTip"><string>表示中の文章をテキストファイルに保存します(Ctrl+S)。</string></property>
+      </widget></item>
      </layout>
     </item>
    </layout>
   </widget>
  </widget>
- <layoutdefault spacing="6" margin="6"/>
+ <customwidgets>
+  <customwidget><class>ReaderSurface</class><extends>QWidget</extends><header>readerstyle.h</header><container>1</container></customwidget>
+  <customwidget><class>ReaderComboBox</class><extends>QComboBox</extends><header>readerstyle.h</header></customwidget>
+ </customwidgets>
  <resources/>
  <connections/>
 </ui>

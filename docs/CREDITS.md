@@ -1,3 +1,7 @@
+# MojiChanの開発にあたって
+
+MojiChanは[Artikashさん](https://github.com/Artikash/Textractor)が開発したTextractorと、[Chenx221さんおよび貢献者の皆さん](https://github.com/Chenx221/Textractor/graphs/contributors)による改良を引き継いでいます。2026/12/22に採用した版は[v261127](https://github.com/Chenx221/Textractor/tree/6e45b06fc37974a908e572d0d26b6da444f86e14)です。
+
 # Developers
 
 - Textractor mainly made by [Artikash](https://github.com/Artikash) with the contributions of

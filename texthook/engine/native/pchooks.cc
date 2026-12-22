@@ -61,9 +61,10 @@ enum args {
 	s_arg2 = -0x28,
 	s_arg3 = -0x50,
 	s_arg4 = -0x58,
-	s_arg5 = 0x8,
-	s_arg6 = 0x10,
-	s_arg7 = 0x18
+	// The caller reserves 0x20 bytes for the first four arguments after the return address.
+	s_arg5 = 0x28,
+	s_arg6 = 0x30,
+	s_arg7 = 0x38
 };
 #endif // _WIN64
 

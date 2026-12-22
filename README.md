@@ -1,52 +1,74 @@
-# Textractor
+# MojiChan
 
-![How it looks](screenshot.png)
+![MojiChanの画面。上で「おすすめ」の抽出元を選び、下に本文を表示している](assets/screenshot.png)
 
-[English](README.md) ● [Español](README_ES.md) ● [简体中文](README_SC.md) ● [Русский](README_RU.md) ● [한국어](README_KR.md) ● [ภาษาไทย](README_TH.md) ● [Français](README_FR.md) ● [Italiano](README_IT.md) ● [日本語](README_JP.md) ● [Bahasa Indonesia](README_ID.md) ● [Português](README_PT.md) ● [Deutsch](README_DE.md)● [Tiếng Việt](README_VI.md)
+MojiChanは、日本語のビジュアルノベルを読みながら、ゲームの文章を手元に残すためのWindows用アプリです。
 
-**Textractor** (a.k.a. NextHooker) is an open-source x86/x64 video game text hooker for Windows 7+ (and Wine) based off of [ITHVNR](https://web.archive.org/web/20160202084144/http://www.hongfire.com/forum/showthread.php/438331-ITHVNR-ITH-with-the-VNR-engine).<br>
-Watch the [tutorial video](docs/TUTORIAL.md) for a quick rundown on using it.
+- ゲームに表示された文章を、MojiChanの画面にも表示します。
+- 読んだ文章を、ゲームごとのテキストファイルに自動で保存します。
+- 新しい文章をクリップボードへ自動でコピーできます。辞書アプリなどと組み合わせるときに使います。
 
-## Download
+文章の判定はPCの中で行います。翻訳機能はありません。
 
-Official stable releases of Textractor can be found [here](https://github.com/Artikash/Textractor/releases).<br>
-The last release of ITHVNR can be found [here](https://drive.google.com/open?id=13aHF4uIXWn-3YML_k2YCDWhtGgn5-tnO).<br>
-Experimental builds of Textractor (with debug info) from the latest source can be found [here](https://ci.appveyor.com/project/Artikash/textractor/history) in the 'Artifacts' section of each job.
+## ダウンロード
 
-## Features
+1. [リリースのページ](https://github.com/maahes-gh/MojiChan/releases/latest)を開き、`MojiChan-`で始まるzipファイルをダウンロードします。
+2. zipを右クリックして「すべて展開」を選びます。展開先は`Program Files`以外の、書き込めるフォルダーにします。設定と保存した文章も、このフォルダーに入ります。
+3. 展開したフォルダーの`MojiChan.exe`を開きます。32ビットと64ビットのどちらのゲームも、このファイルから始められます。
 
-- Highly extensible and customizable
-- Auto hook many game engines (including some not supported by VNR!)
-- Hook text using /H "hook" codes (most AGTH codes supported)
-- Automatically search for possible hook codes
+Windows 11で動作を確認しています。`VCRUNTIME140.dll`や`MSVCP140.dll`が見つからないと表示されたときは、Microsoftが配布している[x86版](https://aka.ms/vc14/vc_redist.x86.exe)と[x64版](https://aka.ms/vc14/vc_redist.x64.exe)のVisual C++ランタイムを両方インストールしてください。
 
-## Support
+## 文章を読む
 
-Let me know of any bugs, games that Textractor has trouble hooking, feature requests, or other suggestions by posting an issue.<br>
-If you have trouble hooking a game, please show me a way to freely download it or gift it to me on [Steam](https://steamcommunity.com/profiles/76561198097566313/).
+1. 読みたいゲームを起動します。
+2. MojiChanの「ゲームを選択」を押し、一覧からゲームを選んで「決定」を押します。ボタンが「対応版を開く」に変わったときは、それを押します。64ビット用の画面が開くので、もう一度「決定」を押してください。
+3. ゲームの文章を何行か進めます。本文が見つかると、自動で表示が切り替わります。
 
-## Extensions
+違う文章が出たときは、「抽出元」の一覧から選び直します。抽出元は、文章の送り元のことです。同じゲームでも、本文、名前、メニューなどが別々に届きます。
 
-See my [Example Extension project](https://github.com/Artikash/ExampleExtension) to see how to build an extension.<br>
-See the extensions folder for examples of what extensions can do. 
+一度選んだ抽出元はゲームごとに覚えるので、次からは選び直さずに読めます。
 
-## Contributing
+## 文章を残す
 
-All contributions are appreciated! Please email me at akashmozumdar@gmail.com if you have any questions about the codebase.<br>
-You should use the standard process of making a pull request (fork, branch, commit changes, make PR from your branch to my master).<br>
-Contributing a translation is easy: [text.cpp](text.cpp) contains all of the text strings that you need to translate. Translations of this README or the tutorial video transcript are also welcome.
+読んだ文章は、`History`フォルダーに自動で保存します。「詳細」の「このゲームの履歴を開く」で読み返せます。
 
-## Compiling
-Before compiling Textractor, you need Qt version 5.13 and Visual Studio with CMake support.
-Clone Textractor's source and initialize submodules with `git clone https://github.com/Artikash/Textractor.git` and `git submodule update --init`.
-You should then be able to just open the source folder in Visual Studio and build.
+| したいこと | 操作 |
+| --- | --- |
+| 新しい文章を自動でコピーする | 「自動コピー」をオンにする。クリップボードの中身は、文が届くたびに置き換わる |
+| 表示中の文章を別のファイルに保存する | 「履歴を保存」かCtrl+S |
+| 自動で保存しない | 「設定」の「読んだ文章をゲームごとに自動で保存する」をオフにする |
 
-## Project Architecture
+## 困ったとき
 
-The host injects texthook into the target process and connects to it via 2 pipe files.
-texthook waits for the pipe to be connected, then injects a few instructions into any text outputting functions (e.g. TextOut, GetGlyphOutline) that cause their input to be sent through the pipe.<br>
-Additional information about hooks is exchanged via shared memory.<br>
-The text that the host receives through the pipe is then processed a little before being dispatched back to the GUI.<br>
-Finally, the GUI dispatches the text to extensions before displaying it.
+- **ゲームが一覧に出ない**: 「ウィンドウのないものを隠す」をオフにします。それでも出なければ、「詳細」の「管理者として再起動」を試します。
+- **本文が見つからない**: ゲームの文章を何行か進めてから、「すべて表示」を押します。重複や文字化けの疑いで隠した抽出元も選べるようになります。
+- **ウイルス対策ソフトが反応した**: MojiChanは文章を読み取るために、選んだゲームの中で`texthook.dll`を動かします。この動きが警戒されることがあります。[このリポジトリのリリース](https://github.com/maahes-gh/MojiChan/releases)から入手したファイルか確かめ、判断できないときは使わないでください。
 
-## [Developers](docs/CREDITS.md)
+すべてのゲームで動くわけではありません。オンラインゲームや、不正行為の対策ソフトが動くゲームでは使わないでください。
+
+## 自分でビルドする
+
+Visual Studio 2022 Build Tools(MSVC v143)、CMake 3.16以降、Ninja、Qt 5.13.2(MSVC 2017用の32ビット版と64ビット版)を使います。
+
+```powershell
+git clone --recursive https://github.com/maahes-gh/MojiChan.git
+```
+
+x86とx64の開発用コマンドプロンプトで、それぞれ次のコマンドを実行します。以下はx64の例です。x86では`x64`を`x86`に、`msvc2017_64`を`msvc2017`に読み替えます。
+
+```bat
+cmake -S . -B out/x64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=C:/Qt/5.13.2/msvc2017_64
+cmake --build out/x64 --target MojiChan texthook
+```
+
+両方のビルドが終わったら、1つのフォルダーにまとめます。`DESTINATION`には、まだないフォルダーを絶対パスで指定します。
+
+```bat
+cmake -DDESTINATION=C:/MojiChan -P cmake/BundleGui.cmake
+```
+
+## 開発の経緯とライセンス
+
+[ArtikashさんのTextractor](https://github.com/Artikash/Textractor)を引き継いだ、[Chenx221さんたちの改良版v261127](https://github.com/Chenx221/Textractor/tree/6e45b06fc37974a908e572d0d26b6da444f86e14)をもとにしています。文章を取り出す仕組みは、この2つと[多くの開発者](docs/CREDITS.md)が作ったものです。MojiChanでは2026/12/22から、日本語の原文を読むことに絞って、画面、保存、抽出元の判定を変更しています。
+
+[GPLv3](LICENSE)で配布しています。[同梱しているソフトウェアのライセンス](licenses/README.md)もご覧ください。

@@ -1,8 +1,10 @@
+#include "gametarget.h"
 #include "mainwindow.h"
-#include "ui_mainwindow.h"
+#include "reader.h"
+#include "edition.h"
+#include "handoff.h"
 #include "defs.h"
 #include "module.h"
-#include "extenwindow.h"
 #include "../host/host.h"
 #include "../host/hookcode.h"
 #include "attachprocessdialog.h"
@@ -10,19 +12,21 @@
 #include <process.h>
 #include <QRegularExpression>
 #include <QStringListModel>
-#include <QScrollBar>
+#include "version.h"
 #include <QMenu>
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFontDialog>
 #include <QHash>
+#include <QClipboard>
+#include <QProcess>
+#include <QTimer>
 #include <QDesktopServices>
 #include <QUrl>
 
 extern const char* ATTACH;
 extern const char* LAUNCH;
 extern const char* CONFIG;
-extern const char* DETACH;
 extern const char* FORGET;
 extern const char* RESTART_AS_ADMIN;
 extern const char* ADD_HOOK;
@@ -30,11 +34,10 @@ extern const char* REMOVE_HOOKS;
 extern const char* SAVE_HOOKS;
 extern const char* SEARCH_FOR_HOOKS;
 extern const char* SETTINGS;
-extern const char* EXTENSIONS;
 extern const char* FONT;
 extern const char* CLEAR_CURRENT_THREAD;
-extern const char* SEARCH_GOOGLE;
-extern const char* SELECT_PROCESS;
+extern const char* OPEN_LOG;
+extern const char* SAVE_LOG;
 extern const char* SELECT_PROCESS_INFO;
 extern const char* FROM_COMPUTER;
 extern const char* PROCESSES;
@@ -63,6 +66,9 @@ extern const char* SAVE_SETTINGS;
 extern const char* USE_JP_LOCALE;
 extern const char* FILTER_REPETITION;
 extern const char* AUTO_ATTACH;
+extern const char* JP_LOCALE_PROMPT;
+extern const char* JP_LOCALE_ALWAYS;
+extern const char* JP_LOCALE_NEVER;
 extern const char* ATTACH_SAVED_ONLY;
 extern const char* SHOW_SYSTEM_PROCESSES;
 extern const char* DEFAULT_CODEPAGE;
@@ -75,27 +81,15 @@ extern const char* MAX_BUFFER_SIZE;
 extern const char* MAX_HISTORY_SIZE;
 extern const char* LIMIT_STRING_LENGTH;
 extern const char* CONFIG_JP_LOCALE;
-extern const char* CHECK_UPDATE;
 extern const wchar_t* ABOUT;
 extern const wchar_t* CL_OPTIONS;
 extern const wchar_t* LAUNCH_FAILED;
 extern const wchar_t* INVALID_CODE;
 
-// Language configuration
-extern const char* LANGUAGE_SETTING;
-extern const char* LANGUAGE_RESTART_NOTICE;
-enum class Language;
-extern Language CURRENT_LANGUAGE;
-extern const char* LANGUAGE_NAMES[];
-extern const int LANGUAGE_COUNT;
-extern void Localize();
-
 namespace
 {
 	constexpr auto HOOK_SAVE_FILE = u8"SavedHooks.txt";
 	constexpr auto GAME_SAVE_FILE = u8"SavedGames.txt";
-	constexpr auto CONFIG_LANGUAGE = u8"Language";
-	constexpr auto KEY_FONT = u8"Font";
 	constexpr auto KEY_FILTER_REPETITION = u8"Filter repetition";
 	constexpr auto KEY_AUTO_ATTACH = u8"Auto attach";
 	constexpr auto KEY_ATTACH_SAVED_ONLY = u8"Auto attach (saved only)";
@@ -111,15 +105,13 @@ namespace
 
 	enum LaunchWithJapaneseLocale { PROMPT, ALWAYS, NEVER };
 
-	Ui::MainWindow ui;
+	Reader ui;
 	std::atomic<DWORD> selectedProcessId = 0;
-	ExtenWindow* extenWindow = nullptr;
-	std::unordered_set<DWORD> alreadyAttached;
-	bool autoAttach = false, autoAttachSavedOnly = true, checkUpdate = true;
-	bool showSystemProcesses = false;
-	uint64_t savedThreadCtx = 0, savedThreadCtx2 = 0;
-	wchar_t savedThreadCode[1000] = {};
+	Synchronized<std::unordered_set<DWORD>> alreadyAttached;
+	std::atomic<bool> autoAttach{ false }, autoAttachSavedOnly{ false };
+	std::atomic<bool> showSystemProcesses{ false };
 	TextThread* current = nullptr;
+	std::atomic<int64_t> selectedHandle{ -1 };
 	MainWindow* This = nullptr;
 
 	void FindHooks();
@@ -147,6 +139,7 @@ namespace
 		SHELLEXECUTEINFOW sei = { sizeof(sei) };
 		sei.lpVerb = L"runas";
 		sei.lpFile = exePath;
+		sei.lpParameters = L"--restarted"; // 閉じる途中のこの画面に処理を渡さず、新しく開きます。
 		sei.hwnd = nullptr;
 		sei.nShow = SW_NORMAL;
 
@@ -173,37 +166,6 @@ namespace
 		return { threadParam[1].toUInt(nullptr, 16), threadParam[2].toULongLong(nullptr, 16), threadParam[3].toULongLong(nullptr, 16), threadParam[4].toULongLong(nullptr, 16) };
 	}
 
-	std::array<InfoForExtension, 20> GetSentenceInfo(TextThread& thread)
-	{
-		void (*AddText)(int64_t, const wchar_t*) = [](int64_t number, const wchar_t* text)
-		{
-			QMetaObject::invokeMethod(This, [number, text = std::wstring(text)] { if (TextThread* thread = Host::GetThread(number)) thread->Push(text.c_str()); });
-		};
-		void (*AddSentence)(int64_t, const wchar_t*) = [](int64_t number, const wchar_t* sentence)
-		{
-			// pointer from Host::GetThread may not stay valid unless on main thread
-			QMetaObject::invokeMethod(This, [number, sentence = std::wstring(sentence)] { if (TextThread* thread = Host::GetThread(number)) thread->AddSentence(sentence); });
-		};
-		DWORD (*GetSelectedProcessId)() = [] { return selectedProcessId.load(); };
-
-		return
-		{ {
-		{ "current select", &thread == current },
-		{ "text number", thread.handle },
-		{ "process id", thread.tp.processId },
-		{ "hook address", (int64_t)thread.tp.addr },
-		{ "text handle", thread.handle },
-		{ "text name", (int64_t)thread.name.c_str() },
-		{ "add sentence", (int64_t)AddSentence },
-		{ "add text", (int64_t)AddText },
-		{ "get selected process id", (int64_t)GetSelectedProcessId },
-		{ "void (*AddSentence)(int64_t number, const wchar_t* sentence)", (int64_t)AddSentence },
-		{ "void (*AddText)(int64_t number, const wchar_t* text)", (int64_t)AddText },
-		{ "DWORD (*GetSelectedProcessId)()", (int64_t)GetSelectedProcessId },
-		{ nullptr, 0 } // nullptr marks end of info array
-		} };
-	}
-
 	void AttachSavedProcesses()
 	{
 		std::unordered_set<std::wstring> attachTargets;
@@ -216,7 +178,7 @@ namespace
 
 		if (!attachTargets.empty())
 			for (auto [processId, processName] : GetAllProcesses())
-				if (processName && attachTargets.count(processName.value()) > 0 && alreadyAttached.count(processId) == 0) Host::InjectProcess(processId);
+				if (processName && attachTargets.count(processName.value()) > 0 && alreadyAttached->count(processId) == 0) Host::InjectProcess(processId);
 	}
 
 	std::optional<std::wstring> UserSelectedProcess()
@@ -225,59 +187,63 @@ namespace
 		std::reverse(savedProcesses.begin(), savedProcesses.end());
 		savedProcesses.removeDuplicates();
 		savedProcesses.insert(1, FROM_COMPUTER);
-		QString process = QInputDialog::getItem(This, SELECT_PROCESS, SELECT_PROCESS_INFO, savedProcesses, 0, true, &ok, Qt::WindowCloseButtonHint);
-		if (process == FROM_COMPUTER) process = QDir::toNativeSeparators(QFileDialog::getOpenFileName(This, SELECT_PROCESS, "/", PROCESSES));
+		QString process = QInputDialog::getItem(This, LAUNCH, SELECT_PROCESS_INFO, savedProcesses, 0, true, &ok, Qt::WindowCloseButtonHint);
+		if (process == FROM_COMPUTER) process = QDir::toNativeSeparators(QFileDialog::getOpenFileName(This, LAUNCH, "/", PROCESSES));
 		if (ok && process.contains('\\')) return S(process);
 		return {};
 	}
 
 	void ViewThread(int index)
 	{
+		if (index < 0 || index >= ui.ttCombo->count()) return;
 		ui.ttCombo->setCurrentIndex(index);
-		ui.textOutput->setPlainText(sanitize(S((current = &Host::GetThread(ParseTextThreadString(ui.ttCombo->itemText(index))))->storage->c_str())));
-		ui.textOutput->moveCursor(QTextCursor::End);
+		current = &Host::GetThread(ParseTextThreadString(ui.ttCombo->itemData(index).toString()));
+		selectedHandle = current->handle;
+		ui.setGameSource(current->tp.processId != 0);
+		ui.updateSources();
+		QString text;
+		uint64_t sequence;
+		{
+			auto history = current->storage.Acquire();
+			text = S(history->text);
+			sequence = history->sequence;
+		}
+		sanitize(text);
+		ui.showHistory(text, sequence);
 	}
 
-	void AttachProcess()
+	void RestoreSelection()
 	{
-		auto getProcessList = []() -> std::vector<ProcessInfo> {
-			std::vector<ProcessInfo> processInfoList;
-			for (auto [processId, processName] : GetAllProcesses())
-			{
-				if (processName && (showSystemProcesses || processName->find(L":\\Windows\\") == std::string::npos))
-				{
-					QString fileName = QFileInfo(S(processName.value())).fileName();
-					HICON hIcon = nullptr;
-					ExtractIconExW(processName->c_str(), 0, &hIcon, nullptr, 1);
+		const int index = ui.sourceForGame();
+		if (index >= 0 && index != ui.ttCombo->currentIndex()) ViewThread(index);
+	}
 
-					auto windowTitle = GetProcessMainWindowTitle(processId);
-					bool is64Bit = IsProcess64Bit(processId);
-					bool isRenderer = IsRendererProcess(processId);
-
-					processInfoList.emplace_back(
-						processId,
-						fileName,
-						windowTitle ? S(windowTitle.value()) : QString(),
-						is64Bit,
-						hIcon,
-						isRenderer
-					);
-				}
-			}
-			std::stable_sort(processInfoList.begin(), processInfoList.end(), [](const auto& one, const auto& two)
-			{
-				int byName = QString::compare(one.processName, two.processName, Qt::CaseInsensitive);
-				if (byName != 0) return byName < 0;
-				if (one.isRenderer != two.isRenderer) return !one.isRenderer;
-				return one.processId < two.processId;
-			});
-			return processInfoList;
-		};
-
-		AttachProcessDialog attachProcessDialog(This, getProcessList(), getProcessList);
+	void AttachProcess(DWORD review = 0)
+	{
+		ProcessList processes(showSystemProcesses, [](const QString& path) { return ui.knowsGame(path); });
+		AttachProcessDialog attachProcessDialog(This, processes.read(), [&processes] { return processes.read(); });
+		if (review) attachProcessDialog.reviewSelection(review);
 		if (attachProcessDialog.exec())
 		{
 			DWORD processId = attachProcessDialog.SelectedProcessId();
+			if (processId && attachProcessDialog.needsOtherEdition())
+			{
+				const auto edition = Edition::locate(QCoreApplication::applicationDirPath(), x64);
+				if (edition.companion.isEmpty())
+				{
+					QMessageBox::information(This, ATTACH, x64
+						? u8"このゲームには32ビット版が必要です。同梱の32ビット版が見つかりません。"
+						: u8"このゲームには64ビット版が必要です。同梱の64ビット版が見つかりません。");
+					return;
+				}
+				if (ShowExistingWindow(!x64, processId)) return;
+				ui.syncSettings();
+				// もう一方の画面に候補を表示するだけです。自動接続用の引数は渡しません。
+				if (!QProcess::startDetached(edition.companion, { "--review-game", QString::number(processId) },
+					QFileInfo(edition.companion).absolutePath()))
+					QMessageBox::warning(This, ATTACH, u8"対応版を開けませんでした。MojiChanのフォルダーを丸ごと移動したか確かめてください。");
+				return;
+			}
 			if (processId) Host::InjectProcess(processId);
 		}
 	}
@@ -291,7 +257,7 @@ namespace
 
 		PROCESS_INFORMATION info = {};
 		auto useLocale = Settings().value(KEY_CONFIG_JP_LOCALE, PROMPT).toInt();
-		if (!x64 && (useLocale == ALWAYS || (useLocale == PROMPT && QMessageBox::question(This, SELECT_PROCESS, USE_JP_LOCALE) == QMessageBox::Yes)))
+		if (!x64 && (useLocale == ALWAYS || (useLocale == PROMPT && QMessageBox::question(This, LAUNCH, USE_JP_LOCALE) == QMessageBox::Yes)))
 		{
 			if (HMODULE localeEmulator = LoadLibraryW(L"LoaderDll"))
 			{
@@ -346,12 +312,35 @@ namespace
 		if (!processName) processName = UserSelectedProcess();
 		DetachProcess();
 		if (!processName) return;
+		const auto path = S(processName.value());
 		for (auto file : { GAME_SAVE_FILE, HOOK_SAVE_FILE })
 		{
-			QStringList lines = QString::fromUtf8(QTextFile(file, QIODevice::ReadOnly).readAll()).split("\n", QString::SkipEmptyParts);
-			lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const QString& line) { return line.contains(S(processName.value())); }), lines.end());
-			QTextFile(file, QIODevice::WriteOnly | QIODevice::Truncate).write(lines.join("\n").append("\n").toUtf8());
+			if (!QFile::exists(file)) continue;
+			QFile input(file);
+			if (!input.open(QIODevice::ReadOnly | QIODevice::Text))
+			{
+				QMessageBox::warning(This, FORGET, input.errorString());
+				return;
+			}
+			const auto data = input.readAll();
+			if (input.error() != QFileDevice::NoError)
+			{
+				QMessageBox::warning(This, FORGET, input.errorString());
+				return;
+			}
+			input.close();
+			QStringList lines = QString::fromUtf8(data).split("\n", QString::SkipEmptyParts);
+			lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const QString& line) {
+				return Reader::sameGame(QString(file) == GAME_SAVE_FILE ? line : line.section(" , ", 0, 0), path);
+			}), lines.end());
+			const auto error = Reader::saveUtf8(file, lines.isEmpty() ? QString() : lines.join("\n") + "\n");
+			if (!error.isEmpty())
+			{
+				QMessageBox::warning(This, FORGET, error);
+				return;
+			}
 		}
+		ui.forgetGame(path);
 	}
 
 	void AddHook(QString hook)
@@ -373,7 +362,7 @@ namespace
 		std::unordered_map<uint64_t, HookParam> hooks;
 		for (int i = 0; i < ui.ttCombo->count(); ++i)
 		{
-			ThreadParam tp = ParseTextThreadString(ui.ttCombo->itemText(i));
+			ThreadParam tp = ParseTextThreadString(ui.ttCombo->itemData(i).toString());
 			if (tp.processId == selectedProcessId) hooks[tp.addr] = Host::GetThread(tp).hp;
 		}
 		auto hookList = new QListWidget(This);
@@ -401,7 +390,7 @@ namespace
 		QHash<uint64_t, QString> hookCodes;
 		for (int i = 0; i < ui.ttCombo->count(); ++i)
 		{
-			ThreadParam tp = ParseTextThreadString(ui.ttCombo->itemText(i));
+			ThreadParam tp = ParseTextThreadString(ui.ttCombo->itemData(i).toString());
 			if (tp.processId == selectedProcessId)
 			{
 				HookParam hp = Host::GetThread(tp).hp;
@@ -565,17 +554,29 @@ namespace
 		QMessageBox::information(This, SEARCH_FOR_HOOKS, HOOK_SEARCH_STARTING_VIEW_CONSOLE);
 	}
 
+	void OpenLog()
+	{
+		ui.flushLog();
+		const auto file = ui.logFile(selectedProcessId);
+		const auto target = !file.isEmpty() ? file : ui.logFolder();
+		if (QFileInfo::exists(target)) QDesktopServices::openUrl(QUrl::fromLocalFile(target));
+		else QMessageBox::information(This, OPEN_LOG, u8"保存した履歴はまだありません。\n「抽出元」を選ぶと、次に届いた文章から自動で保存します。");
+	}
+
 	void OpenSettings()
 	{
 		QDialog dialog(This, Qt::WindowCloseButtonHint);
 		Settings settings(&dialog);
 		QFormLayout layout(&dialog);
 		QPushButton saveButton(SAVE_SETTINGS, &dialog);
-		for (auto [value, label, keylabel] : Array<bool&, const char*, const char*>{
+		QCheckBox logCheck(&dialog);
+		logCheck.setChecked(ui.keepsLog());
+		layout.addRow(SAVE_LOG, &logCheck);
+		QObject::connect(&saveButton, &QPushButton::clicked, [&logCheck] { ui.setKeepsLog(logCheck.isChecked()); });
+		for (auto [value, label, keylabel] : Array<std::atomic<bool>&, const char*, const char*>{
 			{ TextThread::filterRepetition, FILTER_REPETITION, KEY_FILTER_REPETITION },
 			{ autoAttach, AUTO_ATTACH, KEY_AUTO_ATTACH },
 			{ autoAttachSavedOnly, ATTACH_SAVED_ONLY, KEY_ATTACH_SAVED_ONLY },
-			{checkUpdate,CHECK_UPDATE, KEY_CHECK_UPDATE},
 			{ showSystemProcesses, SHOW_SYSTEM_PROCESSES, KEY_SHOW_SYSTEM_PROCESSES },
 		})
 		{
@@ -584,7 +585,7 @@ namespace
 			layout.addRow(label, checkBox);
 			QObject::connect(&saveButton, &QPushButton::clicked, [checkBox, keylabel, &settings, &value] { settings.setValue(keylabel, value = checkBox->isChecked()); });
 		}
-		for (auto [value, label, keylabel] : Array<int&, const char*, const char*>{
+		for (auto [value, label, keylabel] : Array<std::atomic<int>&, const char*, const char*>{
 			{ TextThread::maxBufferSize, MAX_BUFFER_SIZE, KEY_MAX_BUFFER_SIZE },
 			{ TextThread::flushDelay, FLUSH_DELAY, KEY_FLUSH_DELAY },
 			{ TextThread::maxHistorySize, MAX_HISTORY_SIZE, KEY_MAX_HISTORY_SIZE },
@@ -604,94 +605,67 @@ namespace
 		layout.addRow(FLUSH_DELAY_SPACING, &spacingCombo);
 		QObject::connect(&saveButton, &QPushButton::clicked, [&spacingCombo, &settings] { settings.setValue(KEY_FLUSH_DELAY_SPACING, TextThread::flushDelaySpacing = spacingCombo.currentIndex()); });
 
-		QComboBox languageCombo(&dialog);
-		for (int i = 0; i < LANGUAGE_COUNT; ++i)
-		{
-			languageCombo.addItem(LANGUAGE_NAMES[i]);
-		}
-		languageCombo.setCurrentIndex(settings.value(CONFIG_LANGUAGE, 0).toInt());
-		layout.addRow(LANGUAGE_SETTING, &languageCombo);
 		QComboBox localeCombo(&dialog);
 		assert(PROMPT == 0 && ALWAYS == 1 && NEVER == 2);
-		localeCombo.addItems({ { "Prompt", "Always", "Never" } });
+		localeCombo.addItems({ JP_LOCALE_PROMPT, JP_LOCALE_ALWAYS, JP_LOCALE_NEVER });
 		localeCombo.setCurrentIndex(settings.value(KEY_CONFIG_JP_LOCALE, PROMPT).toInt());
 		layout.addRow(CONFIG_JP_LOCALE, &localeCombo);
-		QObject::connect(&localeCombo, qOverload<int>(&QComboBox::activated), [&settings](int i) { settings.setValue(KEY_CONFIG_JP_LOCALE, i); });
 		layout.addWidget(&saveButton);
-		QObject::connect(&saveButton, &QPushButton::clicked, [&dialog, &settings, &languageCombo]
+		QObject::connect(&saveButton, &QPushButton::clicked, [&dialog, &settings, &localeCombo]
 		{
-			int currentLanguage = settings.value(CONFIG_LANGUAGE, 0).toInt();
-			int selectedLanguage = languageCombo.currentIndex();
-			settings.setValue(CONFIG_LANGUAGE, selectedLanguage);
-
-			if (currentLanguage != selectedLanguage)
-			{
-				QMessageBox::information(This, SETTINGS, LANGUAGE_RESTART_NOTICE);
-			}
+			settings.setValue(KEY_CONFIG_JP_LOCALE, localeCombo.currentIndex());
 			dialog.accept();
 		});
+		StyleCheckBoxes(&dialog);
 		dialog.setWindowTitle(SETTINGS);
 		dialog.exec();
 	}
 
-	void Extensions()
-	{
-		extenWindow->activateWindow();
-		extenWindow->showNormal();
-	}
-
-	void SetOutputFont(QString fontString)
-	{
-		QFont font = ui.textOutput->font();
-		font.fromString(fontString);
-		font.setStyleStrategy(QFont::NoFontMerging);
-		ui.textOutput->setFont(font);
-		Settings().setValue(KEY_FONT, font.toString());
-	}
-
 	void ProcessConnected(DWORD processId)
 	{
-		alreadyAttached.insert(processId);
+		alreadyAttached->insert(processId);
 
 		QString process = S(GetModuleFilename(processId).value_or(L"???"));
-		QMetaObject::invokeMethod(This, [process, processId]
+		const auto records = QString::fromUtf8(QTextFile(HOOK_SAVE_FILE, QIODevice::ReadOnly).readAll()).split("\n", QString::SkipEmptyParts);
+		const auto match = std::find_if(records.crbegin(), records.crend(), [&](const QString& line) {
+			return Reader::sameGame(line.section(" , ", 0, 0), process);
+		});
+		const auto saved = match == records.crend() ? QStringList() : match->split(" , ").mid(1);
+		const QString previous = !saved.isEmpty() && saved.last().startsWith('|') ? saved.last() : QString();
+		// 画面にはゲームの題名を出します。実行ファイルの場所と番号は、名前にマウスを重ねると確認できます。
+		const QString title = S(GetProcessMainWindowTitle(processId).value_or(L"")).simplified();
+		const QString name = title.isEmpty() ? QFileInfo(process).completeBaseName() : title;
+		QMetaObject::invokeMethod(This, [process, processId, previous, name]
 		{
-			ui.processCombo->addItem(QString::number(processId, 16).toUpper() + ": " + QFileInfo(process).fileName());
+			ui.openGame(processId, process, previous);
+			ui.showGame(processId, name, QString(u8"%1\nプロセスID: %2").arg(process).arg(processId));
 		});
 		if (process == "???") return;
-
-		// This does add (potentially tons of) duplicates to the file, but as long as I don't perform Ω(N^2) operations it shouldn't be an issue
 		QTextFile(GAME_SAVE_FILE, QIODevice::WriteOnly | QIODevice::Append).write((process + "\n").toUtf8());
-
-		QStringList allProcesses = QString(QTextFile(HOOK_SAVE_FILE, QIODevice::ReadOnly).readAll()).split("\n", QString::SkipEmptyParts);
-		auto hookList = std::find_if(allProcesses.rbegin(), allProcesses.rend(), [&](QString hookList) { return hookList.contains(process); });
-		if (hookList != allProcesses.rend())
-			for (auto hookInfo : hookList->split(" , "))
-				if (auto hp = HookCode::Parse(S(hookInfo))) Host::InsertHook(processId, hp.value());
-				else swscanf_s(S(hookInfo).c_str(), L"|%I64d:%I64d:%[^\n]", &savedThreadCtx, &savedThreadCtx2, savedThreadCode, (unsigned)std::size(savedThreadCode));
+		for (const auto& info : saved)
+			if (!info.startsWith('|'))
+				if (auto hp = HookCode::Parse(S(info))) Host::InsertHook(processId, hp.value());
 	}
 
 	void ProcessDisconnected(DWORD processId)
 	{
 		QMetaObject::invokeMethod(This, [processId]
 		{
-			ui.processCombo->removeItem(ui.processCombo->findText(QString::number(processId, 16).toUpper() + ":", Qt::MatchStartsWith));
+			ui.closeGame(processId);
+			ui.processCombo->removeItem(ui.processCombo->findData(uint(processId)));
 		}, Qt::BlockingQueuedConnection);
 	}
 
 	void ThreadAdded(TextThread& thread)
 	{
 		std::wstring threadCode = HookCode::Generate(thread.hp, thread.tp.processId);
-		bool savedMatch = (savedThreadCtx & 0xFFFF) == (thread.tp.ctx & 0xFFFF) && savedThreadCtx2 == thread.tp.ctx2 && savedThreadCode == threadCode;
-		if (savedMatch)
+		const auto identity = QString("|%1:%2:%3").arg(thread.tp.ctx).arg(thread.tp.ctx2).arg(S(threadCode));
+		const QString label = thread.tp.processId ? QString(u8"候補 %1　%2").arg(thread.handle).arg(S(thread.name)) : QString(u8"動作ログ");
+		QMetaObject::invokeMethod(This, [identity, label, key = TextThreadString(thread), code = S(threadCode),
+			id = thread.handle, process = thread.tp.processId]
 		{
-			savedThreadCtx = savedThreadCtx2 = savedThreadCode[0] = 0;
-			current = &thread;
-		}
-		QMetaObject::invokeMethod(This, [savedMatch, ttString = TextThreadString(thread) + S(FormatString(L" (%s)", threadCode))]
-		{
-			ui.ttCombo->addItem(ttString);
-			if (savedMatch) ViewThread(ui.ttCombo->count() - 1);
+			ui.addSource(id, process, label, key, key + " " + code, identity);
+			if (process && process == selectedProcessId) RestoreSelection();
 		});
 	}
 
@@ -699,81 +673,52 @@ namespace
 	{
 		QMetaObject::invokeMethod(This, [ttString = TextThreadString(thread)]
 		{
-			int threadIndex = ui.ttCombo->findText(ttString, Qt::MatchStartsWith);
-			if (threadIndex == ui.ttCombo->currentIndex())	ViewThread(0);
-			ui.ttCombo->removeItem(threadIndex);
+			int threadIndex = ui.ttCombo->findData(ttString);
+			if (threadIndex < 0) return;
+			if (threadIndex == ui.ttCombo->currentIndex())
+				ViewThread(0);
+			ui.removeSource(threadIndex);
+			RestoreSelection();
 		}, Qt::BlockingQueuedConnection);
 	}
 
-	bool SentenceReceived(TextThread& thread, std::wstring& sentence)
+	void SentenceReceived(TextThread& thread, const std::wstring& sentence, uint64_t sequence)
 	{
-		for (int i = 0; i < sentence.size(); ++i) if (sentence[i] == '\r' && sentence[i + 1] == '\n') sentence[i] = 0x200b; // for some reason \r appears as newline - no need to double
-		if (!DispatchSentenceToExtensions(sentence, GetSentenceInfo(thread).data())) return false;
-		sentence += L'\n';
-		if (&thread == current) QMetaObject::invokeMethod(This, [sentence = S(sentence)]() mutable
+		if (thread.tp.processId != 0)
 		{
-			sanitize(sentence);
-			auto scrollbar = ui.textOutput->verticalScrollBar();
-			bool atBottom = scrollbar->value() + 3 > scrollbar->maximum() || (double)scrollbar->value() / scrollbar->maximum() > 0.975; // arbitrary
-			QTextCursor cursor(ui.textOutput->document());
-			cursor.movePosition(QTextCursor::End);
-			cursor.insertText(sentence);
-			if (atBottom) scrollbar->setValue(scrollbar->maximum());
+			auto preview = QString::fromWCharArray(sentence.data(), int((std::min)(sentence.size(), size_t(160))));
+			sanitize(preview);
+			ui.queuePreview(thread.handle, std::move(preview));
+		}
+		if (thread.handle == selectedHandle.load()) QMetaObject::invokeMethod(This,
+			[handle = thread.handle, text = S(sentence), sequence]() mutable
+		{
+			// 受信から表示までの間に抽出元を切り替えた場合は、履歴にだけ残す。
+			if (handle != selectedHandle.load()) return;
+			sanitize(text);
+			if (ui.appendSentence(handle, text, sequence)) QApplication::clipboard()->setText(text);
 		});
-		return true;
 	}
 
 	void OutputContextMenu(QPoint point)
 	{
 		std::unique_ptr<QMenu> menu(ui.textOutput->createStandardContextMenu());
-		menu->addAction(FONT, [] { if (QString font = QFontDialog::getFont(&ok, ui.textOutput->font(), This, FONT).toString(); ok) SetOutputFont(font); });
+		menu->addAction(FONT, [] {
+			const auto font = QFontDialog::getFont(&ok, ui.textOutput->font(), This, FONT);
+			if (ok) ui.setReadingFont(font);
+		});
 		menu->addAction(CLEAR_CURRENT_THREAD, [] {
 			if (current) {
-				current->storage.Acquire().contents.clear();
-				ui.textOutput->clear();
+				uint64_t sequence;
+				{
+					auto history = current->storage.Acquire();
+					history->text.clear();
+					sequence = history->sequence;
+				}
+				ui.showHistory({}, sequence);
 			}
 		});
-		menu->addAction(SEARCH_GOOGLE, [] {
-			QString text = ui.textOutput->textCursor().selectedText().trimmed();
-			if (!text.isEmpty())
-				QDesktopServices::openUrl(QUrl("https://www.google.com/search?q=" + text));
-		});
 		menu->exec(ui.textOutput->mapToGlobal(point));
-	}
-
-	void CopyUnlessMouseDown()
-	{
-		if (current && current->tp == Host::clipboard) return;
-		if (!(QApplication::mouseButtons() & Qt::LeftButton)) ui.textOutput->copy();
-	}
-
-	std::optional<DWORD> ParseProcessId(const std::wstring& text)
-	{
-		auto isDigit = [](wchar_t character) { return character >= L'0' && character <= L'9'; };
-		auto isHexDigit = [&](wchar_t character) { return isDigit(character) || (character >= L'a' && character <= L'f') || (character >= L'A' && character <= L'F'); };
-		size_t offset = 0;
-		int base = 10;
-		if (text.size() > 2 && text[0] == L'0' && (text[1] == L'x' || text[1] == L'X')) { offset = 2; base = 16; }
-		if (offset >= text.size()) return std::nullopt;
-		for (size_t i = offset; i < text.size(); ++i)
-			if (base == 16 ? !isHexDigit(text[i]) : !isDigit(text[i])) return std::nullopt;
-		unsigned long long value = wcstoull(text.c_str() + offset, nullptr, base);
-		if (value == 0 || value > 0xFFFFFFFFull) return std::nullopt;
-		return (DWORD)value;
-	}
-
-	bool MatchesProcessPath(const std::wstring& processPath, const std::wstring& target)
-	{
-		std::filesystem::path path(processPath);
-		std::wstring fileName = path.filename().wstring();
-		if (_wcsicmp(fileName.c_str(), target.c_str()) == 0) return true;
-		if (std::filesystem::path(target).extension().empty() && _wcsicmp(path.stem().wstring().c_str(), target.c_str()) == 0) return true;
-		if (target.size() <= processPath.size())
-		{
-			size_t offset = processPath.size() - target.size();
-			if ((offset == 0 || processPath[offset - 1] == L'\\') && _wcsicmp(processPath.c_str() + offset, target.c_str()) == 0) return true;
-		}
-		return false;
 	}
 
 	void ShowUsageInParentConsole()
@@ -790,98 +735,84 @@ namespace
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 {
 	This = this;
-	ui.setupUi(this);
+	const auto edition = Edition::locate(QCoreApplication::applicationDirPath(), x64);
+	ui.setup(this, *new QSettings(edition.preferences, QSettings::IniFormat, this));
+	setWindowTitle(MainWindowTitle(x64));
+	// 管理者として動いているときも、普通に起動した側から画面を呼び出せるようにします。
+	ChangeWindowMessageFilterEx(reinterpret_cast<HWND>(winId()), ReviewGameMessage(), MSGFLT_ALLOW, nullptr);
 
 	Settings settings;
-	int languageIndex = settings.value(CONFIG_LANGUAGE, 0).toInt();
-	if (languageIndex >= 0 && languageIndex < LANGUAGE_COUNT)
-	{
-		CURRENT_LANGUAGE = static_cast<Language>(languageIndex);
-		Localize();
-	}
+	connect(ui.attachButton, &QPushButton::clicked, this, [] { AttachProcess(); });
+	connect(ui.detachButton, &QPushButton::clicked, this, DetachProcess);
+	connect(ui.settingsButton, &QPushButton::clicked, this, OpenSettings);
+	auto advanced = new QMenu(this);
+	ui.advancedButton->setMenu(advanced);
+	ui.centralWidget->alignControls(); // メニューの矢印の分だけ広がった幅に合わせます。
+	advanced->addAction(OPEN_LOG, OpenLog);
+	advanced->addSeparator();
+	advanced->addAction(LAUNCH, LaunchProcess);
+	advanced->addAction(CONFIG, ConfigureProcess);
+	advanced->addSeparator();
+	advanced->addAction(ADD_HOOK, [] { AddHook(); });
+	advanced->addAction(REMOVE_HOOKS, RemoveHooks);
+	advanced->addAction(SAVE_HOOKS, SaveHooks);
+	advanced->addAction(SEARCH_FOR_HOOKS, FindHooks);
+	advanced->addSeparator();
+	advanced->addAction(FORGET, [] {
+		if (QMessageBox::question(This, FORGET, u8"このゲームから切断し、接続履歴と保存したフックを削除しますか？\n自動で保存した文章は残ります。",
+			QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) ForgetProcess();
+	});
+	advanced->addAction(RESTART_AS_ADMIN, RestartAsAdmin)->setEnabled(!IsRunningAsAdmin());
+	advanced->addSeparator();
+	advanced->addAction(u8"MojiChanについて", [] {
+		QMessageBox::about(This, u8"MojiChanについて", u8"MojiChan " MOJICHAN_VERSION u8"\nhttps://github.com/maahes-gh/MojiChan\n\n" + S(ABOUT));
+	});
 
-	extenWindow = new ExtenWindow(this);
-	for (auto [text, slot] : Array<const char*, void(&)()>{
-		{ ATTACH, AttachProcess },
-		{ LAUNCH, LaunchProcess },
-		{ CONFIG, ConfigureProcess },
-		{ DETACH, DetachProcess },
-		{ FORGET, ForgetProcess },
-		{ ADD_HOOK, AddHook },
-		{ REMOVE_HOOKS, RemoveHooks },
-		{ SAVE_HOOKS, SaveHooks },
-		{ SEARCH_FOR_HOOKS, FindHooks },
-		{ SETTINGS, OpenSettings },
-		{ EXTENSIONS, Extensions }
-	})
-	{
-		auto button = new QPushButton(text, ui.processFrame);
-		connect(button, &QPushButton::clicked, slot);
-		ui.processLayout->addWidget(button);
-	}
-
-	{
-		auto restartButton = new QPushButton(RESTART_AS_ADMIN, ui.processFrame);
-		restartButton->setEnabled(!IsRunningAsAdmin());
-		connect(restartButton, &QPushButton::clicked, RestartAsAdmin);
-		ui.processLayout->addWidget(restartButton);
-	}
-
-	ui.processLayout->addItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding));
-
-	connect(ui.processCombo, qOverload<int>(&QComboBox::currentIndexChanged), [] { selectedProcessId = ui.processCombo->currentText().split(":")[0].toULong(nullptr, 16); });
-	connect(ui.ttCombo, qOverload<int>(&QComboBox::activated), this, ViewThread);
-	// connect(ui.textOutput, &QPlainTextEdit::selectionChanged, this, CopyUnlessMouseDown);
+	connect(ui.processCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [] {
+		selectedProcessId = ui.processCombo->currentData().toUInt();
+		ViewThread(ui.sourceForGame());
+	});
+	auto choose = [](int index) {
+		ui.remember(index);
+		ViewThread(index);
+	};
+	ui.showSource = [](int index) { ViewThread(index); };
+	connect(ui.recommendButton, &QPushButton::clicked, this, [choose] { choose(ui.recommendation()); });
+	connect(ui.ttCombo, qOverload<int>(&QComboBox::activated), this, choose);
 	connect(ui.textOutput, &QPlainTextEdit::customContextMenuRequested, this, OutputContextMenu);
 
 	if (settings.contains(WINDOW) && QApplication::screenAt(settings.value(WINDOW).toRect().center())) setGeometry(settings.value(WINDOW).toRect());
-	SetOutputFont(settings.value(KEY_FONT, ui.textOutput->font().toString()).toString());
-	TextThread::filterRepetition = settings.value(KEY_FILTER_REPETITION, TextThread::filterRepetition).toBool();
-	autoAttach = settings.value(KEY_AUTO_ATTACH, autoAttach).toBool();
-	autoAttachSavedOnly = settings.value(KEY_ATTACH_SAVED_ONLY, autoAttachSavedOnly).toBool();
-	checkUpdate = settings.value(KEY_CHECK_UPDATE, checkUpdate).toBool();
-	showSystemProcesses = settings.value(KEY_SHOW_SYSTEM_PROCESSES, showSystemProcesses).toBool();
-	TextThread::flushDelaySpacing = settings.value(KEY_FLUSH_DELAY_SPACING, TextThread::flushDelaySpacing).toInt();
-	TextThread::flushDelay = settings.value(KEY_FLUSH_DELAY, TextThread::flushDelay).toInt();
-	TextThread::maxBufferSize = settings.value(KEY_MAX_BUFFER_SIZE, TextThread::maxBufferSize).toInt();
-	TextThread::maxHistorySize = settings.value(KEY_MAX_HISTORY_SIZE, TextThread::maxHistorySize).toInt();
-	TextThread::limitStringLength = settings.value(KEY_LIMIT_STRING_LENGTH, TextThread::limitStringLength).toInt();
-	Host::defaultCodepage = settings.value(KEY_DEFAULT_CODEPAGE, Host::defaultCodepage).toInt();
+	TextThread::filterRepetition = settings.value(KEY_FILTER_REPETITION, TextThread::filterRepetition.load()).toBool();
+	autoAttach = settings.value(KEY_AUTO_ATTACH, autoAttach.load()).toBool();
+	autoAttachSavedOnly = settings.value(KEY_ATTACH_SAVED_ONLY, autoAttachSavedOnly.load()).toBool();
+	showSystemProcesses = settings.value(KEY_SHOW_SYSTEM_PROCESSES, showSystemProcesses.load()).toBool();
+	TextThread::flushDelaySpacing = settings.value(KEY_FLUSH_DELAY_SPACING, TextThread::flushDelaySpacing.load()).toInt();
+	TextThread::flushDelay = settings.value(KEY_FLUSH_DELAY, TextThread::flushDelay.load()).toInt();
+	TextThread::maxBufferSize = settings.value(KEY_MAX_BUFFER_SIZE, TextThread::maxBufferSize.load()).toInt();
+	TextThread::maxHistorySize = settings.value(KEY_MAX_HISTORY_SIZE, TextThread::maxHistorySize.load()).toInt();
+	TextThread::limitStringLength = settings.value(KEY_LIMIT_STRING_LENGTH, TextThread::limitStringLength.load()).toInt();
+	Host::defaultCodepage = settings.value(KEY_DEFAULT_CODEPAGE, Host::defaultCodepage.load()).toInt();
 
 	Host::Start(ProcessConnected, ProcessDisconnected, ThreadAdded, ThreadRemoved, SentenceReceived);
 	current = &Host::GetThread(Host::console);
-	Host::AddConsoleOutput(ABOUT);
+	selectedHandle = current->handle;
 
-	int argc;
-	std::unique_ptr<LPWSTR[], Functor<LocalFree>> argv(CommandLineToArgvW(GetCommandLineW(), &argc));
-	for (int i = 0; i < argc; ++i)
+	const auto arguments = QCoreApplication::arguments();
+	if (arguments.size() == 3 && arguments.at(1) == "--review-game")
 	{
-		std::wstring arg = argv[i];
-		if (arg.size() < 2 || (arg[0] != L'/' && arg[0] != L'-') || (arg[1] != L'p' && arg[1] != L'P')) continue;
-		std::wstring target = arg.substr(2);
-		if (target.empty())
-		{
-			Host::AddConsoleOutput(CL_OPTIONS);
-			ShowUsageInParentConsole();
-			continue;
-		}
-		if (auto processId = ParseProcessId(target))
-		{
-			Host::InjectProcess(processId.value());
-			continue;
-		}
-		bool matched = false;
-		for (auto [candidateId, processName] : GetAllProcesses()) // enumerated only when a name is given
-			if (processName && MatchesProcessPath(processName.value(), target))
-			{
-				Host::InjectProcess(candidateId);
-				matched = true;
-			}
-		if (!matched)
-		{
-			Host::AddConsoleOutput(CL_OPTIONS);
-			ShowUsageInParentConsole();
-		}
+		const auto id = arguments.at(2).toUInt();
+		if (id) QTimer::singleShot(0, this, [id] { AttachProcess(id); });
+		// 確認用に開いた画面では、保存済みのゲームに自動接続しません。
+		return;
+	}
+
+	for (const auto& target : GameTarget::fromCommandLine(GetCommandLineW()))
+	{
+		const auto games = GameTarget::find(target);
+		for (const auto id : games) Host::InjectProcess(id);
+		if (!games.empty()) continue;
+		Host::AddConsoleOutput(CL_OPTIONS);
+		ShowUsageInParentConsole();
 	}
 
 	std::thread([] { for (; ; Sleep(10000)) AttachSavedProcesses(); }).detach();
@@ -889,14 +820,32 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 
 MainWindow::~MainWindow()
 {
+	ui.flushLog();
 	DetachProcess(); //force detach process
 	Settings().setValue(WINDOW, geometry());
-	CleanupExtensions();
 	SetErrorMode(SEM_NOGPFAULTERRORBOX);
 	ExitProcess(0);
 }
 
+// もう一方の版や二重起動から届いた依頼です。候補を表示するだけで、接続は利用者が確認してから行います。
+bool MainWindow::nativeEvent(const QByteArray& type, void* message, long* result)
+{
+	const auto* request = static_cast<MSG*>(message);
+	if (request->message != ReviewGameMessage()) return QMainWindow::nativeEvent(type, message, result);
+	QTimer::singleShot(0, this, [this, id = static_cast<DWORD>(request->wParam)]
+	{
+		if (isMinimized()) showNormal();
+		raise();
+		activateWindow();
+		if (!id) return;
+		// 選択画面を開いたままなら閉じ、新しい候補で開き直します。
+		if (auto* open = dynamic_cast<AttachProcessDialog*>(QApplication::activeModalWidget())) open->reject();
+		AttachProcess(id);
+	});
+	return true;
+}
+
 void MainWindow::closeEvent(QCloseEvent*)
 {
-	QApplication::quit(); // Need to do this to kill any windows that might've been made by extensions
+	QApplication::quit();
 }
