@@ -4,6 +4,8 @@
 #include "gametarget.h"
 #include "attachprocessdialog.h"
 #include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QSpinBox>
 #include <QStyle>
 #include <QPainter>
 #include <QImage>
@@ -163,9 +165,34 @@ int main(int argc, char** argv)
 		window.setAttribute(Qt::WA_DontShowOnScreen);
 		window.show();
 		app.processEvents();
-		CHECK(!reader.autoCopyBox->isChecked() && reader.darkBox->isChecked());
+		CHECK(!reader.autoCopyBox->isChecked() && reader.darkMode());
 		CHECK(!reader.detachButton->isEnabled() && !reader.saveButton->isEnabled());
 		CHECK(reader.textOutput->isReadOnly());
+		{
+			// 案内文は本文欄の中の描画領域に出るので、その文字サイズも本文と同じになるかを見ます。
+			const auto hintSize = [&] { app.processEvents(); return reader.textOutput->viewport()->font().pointSize(); };
+			CHECK(hintSize() == 15);
+			// 設定画面の変更はすぐ画面に映り、保存せずに閉じると元に戻ります。
+			QDialog dialog(&window);
+			QFormLayout layout(&dialog);
+			reader.addDisplaySettings(&dialog, &layout);
+			auto* dark = dialog.findChild<QCheckBox*>("darkBox");
+			auto* size = dialog.findChild<QSpinBox*>("fontSizeBox");
+			CHECK(dark->isChecked() && size->value() == 15 && size->minimum() == 8 && size->maximum() == 48);
+			size->setValue(30);
+			CHECK(reader.textOutput->font().pointSize() == 30 && hintSize() == 30);
+			dark->click();
+			// 配色を切り替えても、文字サイズは変わりません。
+			CHECK(!reader.darkMode() && app.palette().highlight().color() == QColor("#806133"));
+			CHECK(reader.textOutput->font().pointSize() == 30 && hintSize() == 30);
+			dialog.reject();
+			CHECK(reader.darkMode() && app.palette().highlight().color() == QColor("#d4b483"));
+			CHECK(reader.textOutput->font().pointSize() == 15 && hintSize() == 15);
+			size->setValue(16);
+			dialog.accept();
+			CHECK(reader.textOutput->font().pointSize() == 16 && hintSize() == 16);
+			CHECK(!reader.centralWidget->findChild<QCheckBox*>("darkBox"));
+		}
 		std::printf("Minimum width: %d\n", window.minimumSizeHint().width());
 		CHECK(window.minimumSizeHint().width() <= 720);
 		reader.addSource(0, 0, u8"動作ログ", "console", "");
@@ -272,20 +299,18 @@ int main(int argc, char** argv)
 		file.close();
 		CHECK(!Reader::saveUtf8(dir.filePath("missing/a.txt"), sample).isEmpty());
 		reader.autoCopyBox->click();
-		reader.largerButton->click();
-		CHECK(reader.textOutput->font().pointSize() == 16);
 		const auto centerLightness = [&] {
 			const auto image = window.grab().toImage();
 			return image.pixelColor(image.width() / 2, image.height() / 2).lightness();
 		};
 		CHECK(app.palette().highlight().color() == QColor("#d4b483"));
-		reader.darkBox->click();
+		reader.setDarkMode(!reader.darkMode());
 		app.processEvents();
 		CHECK(app.palette().highlight().color() == QColor("#806133"));
 		CHECK(centerLightness() > 128);
 		CHECK(reader.textOutput->toPlainText() == sample);
 		if (app.arguments().contains("--preview")) CHECK(window.grab().save("light.png"));
-		reader.darkBox->click();
+		reader.setDarkMode(!reader.darkMode());
 		app.processEvents();
 		CHECK(centerLightness() < 100);
 		if (app.arguments().contains("--preview"))
@@ -330,7 +355,7 @@ int main(int argc, char** argv)
 		reader.ttCombo->setCurrentIndex(0);
 		reader.showHistory({}, 0);
 		CHECK(!reader.appendSentence(0, "log", 1));
-		reader.darkBox->click();
+		reader.setDarkMode(!reader.darkMode());
 		window.resize(660, 450);
 		app.processEvents();
 		CHECK(!reader.wordmark->isVisible() && reader.gameLabel->isVisible());
@@ -594,7 +619,7 @@ int main(int argc, char** argv)
 	if (app.arguments().contains("--preview"))
 	{
 		// 配色を途中で空に戻すと、Qtが消えた部品を参照することがあります。そのため、選択画面の見本は最後に作ります。
-		reader.darkBox->setChecked(true);
+		reader.setDarkMode(true);
 		const bool is64 = sizeof(void*) == 8;
 		const auto game = [](DWORD id, const char* exe, const char* title, bool x64, bool known) {
 			ProcessInfo info;
@@ -611,9 +636,9 @@ int main(int argc, char** argv)
 		CHECK(sample.grab().save("dialog.png"));
 		AttachProcessDialog none(nullptr, {});
 		CHECK(none.grab().save("dialog-empty.png"));
-		reader.darkBox->setChecked(false);
+		reader.setDarkMode(false);
 	}
-	CHECK(reader.autoCopyBox->isChecked() && !reader.darkBox->isChecked());
+	CHECK(reader.autoCopyBox->isChecked() && !reader.darkMode());
 	CHECK(reader.textOutput->font().pointSize() == 16);
 	reader.processCombo->addItem(u8"星あかり.exe", 55);
 	reader.addSource(21, 55, "X", "x", "", "saved");
@@ -632,10 +657,13 @@ int main(int argc, char** argv)
 	CHECK(reader.restoredSource() == -1);
 	CHECK(!Reader::sameGame("C:/games/game.exe", "C:/games/game.exe.bak"));
 	CHECK(!Reader::sameGame("???", "???"));
-	for (int i = 0; i < 60; ++i) reader.smallerButton->click();
-	CHECK(reader.textOutput->font().pointSize() == 8);
-	for (int i = 0; i < 60; ++i) reader.largerButton->click();
-	CHECK(reader.textOutput->font().pointSize() == 48);
+	for (const auto& [wanted, actual] : { std::pair(2, 8), std::pair(90, 48) })
+	{
+		QFont font = reader.textOutput->font();
+		font.setPointSize(wanted);
+		reader.setReadingFont(font);
+		CHECK(reader.textOutput->font().pointSize() == actual);
+	}
 	for (int i = 0; i < 250; ++i)
 		reader.addSource(i + 100, 55, "sample", QString::number(i), "");
 	QElapsedTimer timer;

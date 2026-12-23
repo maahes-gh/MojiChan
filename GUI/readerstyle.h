@@ -1,6 +1,7 @@
 #pragma once
 #include <QWidget>
 #include <QComboBox>
+#include <QPlainTextEdit>
 
 class ReaderComboBox final : public QComboBox
 {
@@ -16,6 +17,15 @@ private:
 	void updateMode();
 	bool nameOnly = false;
 	QString emptyText;
+};
+
+// 本文欄。文章がない間の案内文も、本文と同じ文字サイズで表示します。
+class ReaderText final : public QPlainTextEdit
+{
+public:
+	using QPlainTextEdit::QPlainTextEdit;
+protected:
+	void changeEvent(QEvent* event) override;
 };
 
 // 画面内のチェック欄を、明暗どちらの背景でも見える枠で描きます。

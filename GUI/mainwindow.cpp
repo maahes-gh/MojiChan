@@ -569,6 +569,7 @@ namespace
 		Settings settings(&dialog);
 		QFormLayout layout(&dialog);
 		QPushButton saveButton(SAVE_SETTINGS, &dialog);
+		ui.addDisplaySettings(&dialog, &layout);
 		QCheckBox logCheck(&dialog);
 		logCheck.setChecked(ui.keepsLog());
 		layout.addRow(SAVE_LOG, &logCheck);
@@ -616,6 +617,7 @@ namespace
 			settings.setValue(KEY_CONFIG_JP_LOCALE, localeCombo.currentIndex());
 			dialog.accept();
 		});
+		QWidget::setTabOrder(&localeCombo, &saveButton); // 先に作った保存ボタンを、Tabキーで移る順の最後にします。
 		StyleCheckBoxes(&dialog);
 		dialog.setWindowTitle(SETTINGS);
 		dialog.exec();

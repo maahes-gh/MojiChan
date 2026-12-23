@@ -7,6 +7,8 @@
 #include "../analysis/sources.h"
 #include "gamelog.h"
 
+class QDialog;
+class QFormLayout;
 class QSettings;
 class QTimer;
 
@@ -17,6 +19,10 @@ public:
 	void setup(QMainWindow* window, QSettings& settings);
 	void syncSettings();
 	void setReadingFont(QFont font);
+	bool darkMode() const;
+	void setDarkMode(bool dark);
+	// 設定画面に配色と文字サイズの欄を加えます。変更はすぐ画面に映し、保存せずに閉じたら元に戻します。
+	void addDisplaySettings(QDialog* dialog, QFormLayout* layout);
 	void setGameSource(bool game);
 	void showHistory(const QString& text, quint64 sequence);
 	bool appendSentence(qint64 id, const QString& text, quint64 sequence);

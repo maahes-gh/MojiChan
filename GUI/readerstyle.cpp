@@ -4,6 +4,7 @@
 #include <QPainter>
 #include <QProxyStyle>
 #include <QAbstractItemView>
+#include <QEvent>
 #include <QStyleOption>
 #include <QStylePainter>
 
@@ -145,6 +146,13 @@ void ReaderComboBox::paintEvent(QPaintEvent*)
 	painter.drawPolyline(QPolygonF() << QPointF(-4, -2) << QPointF(0, 2) << QPointF(4, -2));
 }
 
+void ReaderText::changeEvent(QEvent* event)
+{
+	QPlainTextEdit::changeEvent(event);
+	// 案内文は内側の描画領域の文字サイズで表示されます。配色を設定すると本文欄から引き継がれなくなるため、ここで合わせます。
+	if (event->type() == QEvent::FontChange) viewport()->setFont(font());
+}
+
 void ReaderSurface::paintEvent(QPaintEvent*)
 {
 	QPainter painter(this);
@@ -187,6 +195,7 @@ void Reader::applyTheme(bool dark)
 	palette.setColor(QPalette::PlaceholderText, muted);
 	palette.setColor(QPalette::Highlight, gold);
 	palette.setColor(QPalette::HighlightedText, onGold);
+	const QFont reading = textOutput->font();
 	QApplication::setPalette(palette);
 
 	QFont title("Segoe UI", 18, QFont::Bold);
@@ -199,13 +208,12 @@ void Reader::applyTheme(bool dark)
 	qApp->setStyleSheet(QString(R"(
 		QLabel#wordmark { padding-right: 6px; }
 		QLabel#gameLabel, QLabel#sourceLabel { color: %4; font-weight: bold; }
-		QLabel#statusLabel, QLabel#fontSize { color: %5; }
+		QLabel#statusLabel { color: %5; }
 		QPushButton, #centralWidget QComboBox, QPlainTextEdit, QDialog QLineEdit, QDialog QListView {
 			background: %1; color: %2; border: 1px solid %3; border-radius: 6px;
 		}
 		QPlainTextEdit { border-radius: 10px; selection-background-color: %4; selection-color: %6; }
 		QPushButton { padding: 7px 14px; }
-		QPushButton#smallerButton, QPushButton#largerButton { min-width: 16px; padding: 5px 8px; }
 		QDialog QLineEdit { padding: 6px 10px; }
 		QDialog QListView { padding: 6px; outline: none; }
 		QDialog QListView::item { border-radius: 6px; }
@@ -235,5 +243,8 @@ void Reader::applyTheme(bool dark)
 		dark ? "rgba(255,255,255,36)" : "rgba(0,0,32,34)", gold.name(), muted.name(),
 		onGold.name(), surface.name(), dark ? "rgba(255,255,255,18)" : "rgba(67,42,5,20)",
 		gold.darker(106).name()).arg(dark ? "rgba(212,180,131,44)" : "rgba(128,97,51,34)"));
+	// 配色を設定し直すと、本文と案内文の文字が起動時のものに戻るため、変更前の文字を設定し直します。
+	textOutput->setFont(reading);
+	textOutput->viewport()->setFont(reading);
 	centralWidget->update();
 }

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 # 版の番号はここだけで決めます。情報画面と実行ファイルの詳細にも使います。
-project(MojiChan VERSION 1.0.0)
+project(MojiChan VERSION 1.0.1)
 
 if (NOT MSVC)
 	message(FATAL_ERROR "MojiChanのビルドにはMSVCが必要です。")

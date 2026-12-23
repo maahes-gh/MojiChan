@@ -3,6 +3,8 @@
 #include <QApplication>
 #include <QDateTime>
 #include <QFileDialog>
+#include <QFormLayout>
+#include <QSpinBox>
 #include <QDir>
 #include <QUrl>
 #include <QFileInfo>
@@ -16,6 +18,11 @@
 #include <QSettings>
 #include <QTextDocument>
 #include <utility>
+
+namespace
+{
+	constexpr int MinimumFontSize = 8, MaximumFontSize = 48;
+}
 
 void Reader::setup(QMainWindow* window, QSettings& settings)
 {
@@ -31,15 +38,12 @@ void Reader::setup(QMainWindow* window, QSettings& settings)
 		combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
 		combo->setMinimumContentsLength(4);
 	}
-	smallerButton->setAccessibleName(smallerButton->toolTip());
-	largerButton->setAccessibleName(largerButton->toolTip());
 	textOutput->document()->setDocumentMargin(20);
 	statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 	QFont font("Yu Gothic UI", 15);
 	font.fromString(settings.value("Font", font.toString()).toString());
 	setReadingFont(font);
-	darkBox->setChecked(settings.value("Dark mode", true).toBool());
-	applyTheme(darkBox->isChecked());
+	applyTheme(darkMode());
 	StyleCheckBoxes(centralWidget); // 画面全体の配色より後に設定しないと、枠と余白が付きません。
 	centralWidget->alignControls();
 	centralWidget->setFocus();
@@ -47,17 +51,6 @@ void Reader::setup(QMainWindow* window, QSettings& settings)
 	QObject::connect(autoCopyBox, &QCheckBox::toggled, window, [this](bool enabled) {
 		preferences->setValue("Auto copy game text", enabled);
 	});
-	QObject::connect(darkBox, &QCheckBox::toggled, window, [this](bool dark) {
-		applyTheme(dark);
-		preferences->setValue("Dark mode", dark);
-	});
-	auto resizeFont = [this](int delta) {
-		QFont font = textOutput->font();
-		font.setPointSize(font.pointSize() + delta);
-		setReadingFont(font);
-	};
-	QObject::connect(smallerButton, &QPushButton::clicked, window, [resizeFont] { resizeFont(-1); });
-	QObject::connect(largerButton, &QPushButton::clicked, window, [resizeFont] { resizeFont(1); });
 	QObject::connect(textOutput, &QPlainTextEdit::textChanged, window, [this] { updateActions(); });
 	auto gameChanged = [this](int index) {
 		detachButton->setEnabled(index >= 0);
@@ -118,12 +111,45 @@ QString Reader::saveUtf8(const QString& path, const QString& text)
 
 void Reader::setReadingFont(QFont font)
 {
-	font.setPointSize(qBound(8, font.pointSize() > 0 ? font.pointSize() : 15, 48));
+	font.setPointSize(qBound(MinimumFontSize, font.pointSize() > 0 ? font.pointSize() : 15, MaximumFontSize));
 	textOutput->setFont(font);
-	fontSize->setText(QString("%1 pt").arg(font.pointSize()));
-	smallerButton->setEnabled(font.pointSize() > 8);
-	largerButton->setEnabled(font.pointSize() < 48);
 	preferences->setValue("Font", font.toString());
+}
+
+bool Reader::darkMode() const
+{
+	return preferences->value("Dark mode", true).toBool();
+}
+
+void Reader::setDarkMode(bool dark)
+{
+	applyTheme(dark);
+	preferences->setValue("Dark mode", dark);
+}
+
+void Reader::addDisplaySettings(QDialog* dialog, QFormLayout* layout)
+{
+	auto* darkBox = new QCheckBox(dialog);
+	darkBox->setObjectName("darkBox");
+	darkBox->setChecked(darkMode());
+	layout->addRow(u8"ダークモード", darkBox);
+	darkBox->setFocus(); // 開いた直後にキーを押しても、保存ボタンが反応しないようにします。
+	auto* sizeBox = new QSpinBox(dialog);
+	sizeBox->setObjectName("fontSizeBox");
+	sizeBox->setRange(MinimumFontSize, MaximumFontSize);
+	sizeBox->setSuffix(" pt");
+	sizeBox->setValue(textOutput->font().pointSize());
+	layout->addRow(u8"文字サイズ", sizeBox);
+	QObject::connect(darkBox, &QCheckBox::toggled, dialog, [this](bool dark) { setDarkMode(dark); });
+	QObject::connect(sizeBox, qOverload<int>(&QSpinBox::valueChanged), dialog, [this](int size) {
+		QFont font = textOutput->font();
+		font.setPointSize(size);
+		setReadingFont(font);
+	});
+	QObject::connect(dialog, &QDialog::rejected, dialog, [this, dark = darkMode(), font = textOutput->font()] {
+		if (darkMode() != dark) setDarkMode(dark);
+		if (textOutput->font() != font) setReadingFont(font);
+	});
 }
 
 void Reader::setGameSource(bool game)
