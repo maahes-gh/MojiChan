@@ -3,6 +3,7 @@
 #include "japanese.h"
 #include "handoff.h"
 #include "gametarget.h"
+#include "controls.h"
 
 namespace
 {
@@ -35,5 +36,6 @@ int main(int argc, char *argv[])
 	QTranslator japanese;
 	InstallJapaneseUi(japanese);
 	app.setFont(QFont("Yu Gothic UI", 11));
+	Scene::install();
 	return MainWindow().show(), app.exec();
 }

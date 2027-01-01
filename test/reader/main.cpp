@@ -3,6 +3,9 @@
 #include "edition.h"
 #include "gametarget.h"
 #include "attachprocessdialog.h"
+#include "about.h"
+#include "theme.h"
+#include "updates.h"
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QSpinBox>
@@ -14,6 +17,9 @@
 #include <QFile>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFontDatabase>
+#include <QTextBlock>
+#include <QTextLayout>
 #include <QTimer>
 #include <thread>
 #include <QListView>
@@ -29,10 +35,14 @@ int main(int argc, char** argv)
 	QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
 	QApplication app(argc, argv);
 	app.setStyle("Fusion");
+	app.setProperty("still", true); // 動きの途中ではなく、結果だけを確かめます。
 	QTranslator japanese;
 	CHECK(InstallJapaneseUi(japanese));
 	QDialogButtonBox buttons(QDialogButtonBox::Cancel);
 	CHECK(buttons.button(QDialogButtonBox::Cancel)->text().contains(u8"キャンセル"));
+	// 画面を出さない環境にはフォントがなく、文字が描かれないため、Windowsのものを読み込みます。
+	if (app.platformName() == "offscreen")
+		for (const auto* file : { "YuGothR.ttc", "YuGothB.ttc" }) QFontDatabase::addApplicationFont(qEnvironmentVariable("SystemRoot") + "/Fonts/" + file);
 	app.setFont(QFont("Yu Gothic UI", 11));
 	const int bundleArg = app.arguments().indexOf("--bundle-root");
 	if (bundleArg > 0)
@@ -84,8 +94,9 @@ int main(int argc, char** argv)
 		auto* input = dialog.findChild<QLineEdit*>("processEdit");
 		auto* list = dialog.findChild<QListView*>("processList");
 		auto* windowOnly = dialog.findChild<QCheckBox*>("filterNoTitleCheckbox");
-		auto* action = dialog.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
-		CHECK(input && !action->isEnabled() && action->text() == u8"決定");
+		QPushButton* action = nullptr;
+		for (auto* button : dialog.findChildren<QPushButton*>()) if (button->isDefault()) action = button;
+		CHECK(input && action && !action->isEnabled() && action->text() == u8"決定");
 		CHECK(!dialog.findChild<QPushButton*>("refreshButton"));
 		// ウィンドウのないものは最初から隠し、外せば表示します。
 		CHECK(windowOnly->isChecked() && list->isRowHidden(2) && !list->isRowHidden(1));
@@ -183,10 +194,10 @@ int main(int argc, char** argv)
 			CHECK(reader.textOutput->font().pointSize() == 30 && hintSize() == 30);
 			dark->click();
 			// 配色を切り替えても、文字サイズは変わりません。
-			CHECK(!reader.darkMode() && app.palette().highlight().color() == QColor("#806133"));
+			CHECK(!reader.darkMode() && !theme().dark);
 			CHECK(reader.textOutput->font().pointSize() == 30 && hintSize() == 30);
 			dialog.reject();
-			CHECK(reader.darkMode() && app.palette().highlight().color() == QColor("#d4b483"));
+			CHECK(reader.darkMode() && theme().dark);
 			CHECK(reader.textOutput->font().pointSize() == 15 && hintSize() == 15);
 			size->setValue(16);
 			dialog.accept();
@@ -303,10 +314,10 @@ int main(int argc, char** argv)
 			const auto image = window.grab().toImage();
 			return image.pixelColor(image.width() / 2, image.height() / 2).lightness();
 		};
-		CHECK(app.palette().highlight().color() == QColor("#d4b483"));
+		CHECK(theme().dark);
 		reader.setDarkMode(!reader.darkMode());
 		app.processEvents();
-		CHECK(app.palette().highlight().color() == QColor("#806133"));
+		CHECK(!theme().dark);
 		CHECK(centerLightness() > 128);
 		CHECK(reader.textOutput->toPlainText() == sample);
 		if (app.arguments().contains("--preview")) CHECK(window.grab().save("light.png"));
@@ -612,6 +623,108 @@ int main(int argc, char** argv)
 		CHECK(log.flush().isEmpty() && QFileInfo(blocked + "/a.txt").size() == 3);
 		CHECK(log.flush().isEmpty() && QFileInfo(blocked + "/a.txt").size() == 3);
 	}
+	{
+		// 更新の確認は、応答の読み取りだけを通信せずに確かめます。
+		using namespace Updates;
+		const QVersionNumber now(1, 0, 1);
+		const auto state = [&](const char* json) { return Updates::read(json, now).state; };
+		const auto found = Updates::read(R"({"tag_name":"v1.10.0","html_url":"https://example.com/other.exe"})", now);
+		CHECK(found.state == State::Available && found.version == "1.10.0");
+		// 応答に別の場所が書かれていても、開くのは自分の配布ページだけです。
+		CHECK(found.page == "https://github.com/maahes-gh/MojiChan/releases/tag/v1.10.0");
+		CHECK(describe(found) == u8"バージョン1.10.0が公開されています。");
+		CHECK(state(R"({"tag_name":"v1.0.1"})") == State::Current && state(R"({"tag_name":"1.0.1.0"})") == State::Current);
+		CHECK(state(R"({"tag_name":"v1.0.0"})") == State::Current);
+		for (const auto* bad : { "", "{}", "[]", "<html>", R"({"tag_name":"v2.0.0-beta"})", R"({"tag_name":"v2.0.0\n"})", R"({"tag_name":"v2.0/../../x"})",
+			R"({"tag_name":"v2"})", R"({"tag_name":"v9999999.0"})", R"({"tag_name":"v2.0","draft":true})", R"({"tag_name":"v2.0","prerelease":true})" })
+			CHECK(state(bad) == State::Failed);
+		QSettings settings(dir.filePath("about.ini"), QSettings::IniFormat);
+		// 初めての起動では問い合わせません。
+		CHECK(automatic(settings));
+		Updates::start(settings);
+		CHECK(latest().state == State::Unchecked && settings.value("First run done").toBool());
+		AboutDialog about(nullptr, settings, "MojiChan\nhttps://github.com/maahes-gh/MojiChan");
+		auto* check = about.findChild<QCheckBox*>("updateCheck");
+		auto* action = about.findChild<QPushButton*>("updateAction");
+		CHECK(check && action && check->isChecked() && action->isEnabled() && action->text() == u8"更新を確認");
+		check->click();
+		CHECK(!automatic(settings));
+		// どの結果の説明も、省略されずに読めます。
+		about.grab();
+		auto* line = about.findChild<QLabel*>("updateState");
+		for (const auto kind : { State::Unchecked, State::Checking, State::Current, State::Available, State::NotPublished, State::Failed })
+			CHECK(line->fontMetrics().horizontalAdvance(describe({ kind, "10.10.10" })) + 26 <= line->width());
+		if (app.arguments().contains("--preview")) CHECK(about.grab().save("about.png"));
+	}
+	{
+		// 動きのあるときも、読んでいる間に変わるのは本文の欄だけです。動きは必ず止まります。
+		app.setProperty("still", false);
+		QSettings settings(dir.filePath("motion.ini"), QSettings::IniFormat);
+		QMainWindow window;
+		Reader reader;
+		reader.setup(&window, settings);
+		window.setAttribute(Qt::WA_DontShowOnScreen);
+		window.show();
+		const auto wait = [&](int ms) {
+			QEventLoop loop;
+			QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+			loop.exec();
+		};
+		const auto moving = [&] {
+			int count = 0;
+			for (auto* motion : window.findChildren<QAbstractAnimation*>()) count += motion->state() == QAbstractAnimation::Running;
+			return count;
+		};
+		reader.addSource(0, 0, u8"動作ログ", "console", "");
+		reader.openGame(1, "C:/A/a.exe");
+		reader.showGame(1, u8"星あかり");
+		reader.addSource(1, 1, "A", "a", "");
+		reader.ttCombo->setCurrentIndex(1);
+		reader.setGameSource(true);
+		const auto around = [&] {
+			auto image = window.grab().toImage().convertToFormat(QImage::Format_RGB32);
+			QPainter(&image).fillRect(reader.textOutput->geometry(), Qt::black);
+			return image;
+		};
+		// 動き終わった値は、計算の誤差なしで目標と一致します。
+		Motion motion(&window, 1, [] {});
+		motion.go(0, 40, Ease::Leave);
+		wait(120);
+		CHECK(motion.now() == 0);
+		reader.appendSentence(1, u8"最初の文。", 6);
+		wait(1000);
+		CHECK(!moving());
+		const auto before = around();
+		// 新しい文は、左端の帯のほかに何も見えない状態から現れます。
+		const auto text = [&] {
+			auto image = window.grab().toImage().convertToFormat(QImage::Format_RGB32);
+			QPainter(&image).fillRect(QRect(reader.textOutput->geometry().topLeft(), QSize(20, reader.textOutput->height())), Qt::black);
+			return image;
+		};
+		const auto blank = text();
+		reader.appendSentence(1, u8"「今夜は、星がよく見えるね。」\n千春は窓を開けた。", 40);
+		CHECK(text() == blank);
+		for (int i = 0; i < 8; ++i)
+		{
+			wait(60);
+			CHECK(around() == before);
+		}
+		wait(600);
+		const auto plain = [&] {
+			for (auto block = reader.textOutput->document()->begin(); block.isValid(); block = block.next())
+				if (!block.layout()->formats().isEmpty()) return false;
+			return true;
+		};
+		CHECK(!moving());
+		CHECK(plain());
+		CHECK(text() != blank || QFontDatabase().families().isEmpty()); // フォントのない環境では文字が描かれません。
+		// 早送りで続けて届いても、文は欠けず、動きも溜まりません。
+		for (int i = 0; i < 200; ++i) reader.appendSentence(1, QString(u8"%1番目の文。").arg(i), 1000 + i * 20);
+		CHECK(plain() && reader.textOutput->toPlainText().endsWith(u8"199番目の文。\n"));
+		wait(700);
+		CHECK(!moving());
+		app.setProperty("still", true);
+	}
 	QSettings settings(ini, QSettings::IniFormat);
 	QMainWindow window;
 	Reader reader;
@@ -628,7 +741,7 @@ int main(int argc, char** argv)
 			info.windowTitle = title;
 			info.is64Bit = x64;
 			info.known = known;
-			info.icon = QApplication::style()->standardIcon(QStyle::SP_DesktopIcon);
+			info.path = "C:/Windows/explorer.exe";
 			return info;
 		};
 		AttachProcessDialog sample(nullptr, { game(12, "station.exe", u8"古い駅の夏", is64, true),

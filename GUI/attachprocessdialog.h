@@ -6,6 +6,7 @@
 #include <QStandardItemModel>
 #include <functional>
 
+class Button;
 class QLabel;
 class QTimer;
 
@@ -31,6 +32,7 @@ private:
 	Ui::AttachProcessDialog ui;
 	QStandardItemModel model;
 	QLabel* empty = nullptr;
+	Button* action = nullptr; // 「決定」。選べるようになると光ります
 	DWORD reviewed = 0; // もう一方の版から引き継いだ候補。絞り込みで隠しません。
 	QString notice; // 引き継ぎの結果。選び直すまで表示します。
 	int visible = 0;

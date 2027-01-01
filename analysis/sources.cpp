@@ -1,6 +1,7 @@
 #include "sources.h"
 #include <QHash>
 #include <QSet>
+#include <vector>
 
 namespace
 {
@@ -101,24 +102,32 @@ namespace
 	// 「今夜は今夜は」や、1文字ずつ伸びる文を並べたもののように、前に出た語句が占める割合
 	int repeatedPhrases(const QString& text)
 	{
-		int covered = 0;
-		for (int i = 3; i < text.size();)
+		const int size = text.size();
+		if (!size) return 0;
+		// 位置iから始まる語句が、3種類の文字を含むまでの長さ。届かなければsizeより長くします。
+		std::vector<int> varied(size);
+		// matches[j]は、位置iとjから同じ文字が続く長さ。iを後ろから1つずつ進め、前の段を使って求めます。
+		std::vector<int> matches(size + 1), longest(size);
+		for (int i = size - 1; i >= 0; --i)
 		{
-			int longest = 0;
+			QChar first = text.at(i), second;
+			int length = 1;
+			while (i + length < size && (text.at(i + length) == first || second.isNull() || text.at(i + length) == second))
+			{
+				if (text.at(i + length) != first) second = text.at(i + length);
+				++length;
+			}
+			varied[i] = i + length < size ? length + 1 : size + 1;
 			for (int j = 0; j < i; ++j)
 			{
-				int length = 0;
-				while (i + length < text.size() && text.at(j + length) == text.at(i + length)) ++length;
+				const int same = matches[j] = text.at(j) == text.at(i) ? matches[j + 1] + 1 : 0;
 				// 離れた場所の「している」などは自然なので、直後の繰り返しだけ短い語句も数えます。
-				if (length <= longest || length < (j + length >= i ? 3 : 5)) continue;
-				QSet<QChar> kinds;
-				for (int k = 0; k < length && kinds.size() < 3; ++k) kinds.insert(text.at(i + k));
-				if (kinds.size() >= 3) longest = length;
+				if (same >= (j + same >= i ? 3 : 5) && same >= varied[i]) longest[i] = qMax(longest[i], same);
 			}
-			covered += longest;
-			i += qMax(longest, 1);
 		}
-		return text.isEmpty() ? 0 : covered * 100 / text.size();
+		int covered = 0;
+		for (int i = 3; i < size; i += qMax(longest[i], 1)) covered += longest[i];
+		return covered * 100 / size;
 	}
 }
 

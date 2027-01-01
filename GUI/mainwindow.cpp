@@ -7,15 +7,17 @@
 #include "module.h"
 #include "../host/host.h"
 #include "../host/hookcode.h"
+#include "about.h"
 #include "attachprocessdialog.h"
+#include "updates.h"
 #include <shellapi.h>
 #include <process.h>
 #include <QRegularExpression>
 #include <QStringListModel>
-#include "version.h"
 #include <QMenu>
 #include <QDialogButtonBox>
 #include <QFileDialog>
+#include <QStackedWidget>
 #include <QFontDialog>
 #include <QHash>
 #include <QClipboard>
@@ -415,8 +417,8 @@ namespace
 
 		QDialog dialog(This, Qt::WindowCloseButtonHint);
 		QFormLayout layout(&dialog);
-		QCheckBox asianCheck(&dialog);
-		layout.addRow(SEARCH_CJK, &asianCheck);
+		Check asianCheck(SEARCH_CJK, &dialog);
+		layout.addRow(&asianCheck);
 		QDialogButtonBox confirm(QDialogButtonBox::Ok | QDialogButtonBox::Help | QDialogButtonBox::Retry, &dialog);
 		layout.addRow(&confirm);
 		confirm.button(QDialogButtonBox::Ok)->setText(START_HOOK_SEARCH);
@@ -437,7 +439,7 @@ namespace
 			QFormLayout layout(&dialog);
 			QLineEdit textEdit(&dialog);
 			layout.addRow(TEXT, &textEdit);
-			QSpinBox codepageSpin(&dialog);
+			Number codepageSpin(&dialog);
 			codepageSpin.setMaximum(INT_MAX);
 			codepageSpin.setValue(sp.codepage);
 			layout.addRow(CODEPAGE, &codepageSpin);
@@ -469,7 +471,7 @@ namespace
 				{ sp.codepage, CODEPAGE },
 			})
 			{
-				auto spinBox = new QSpinBox(&dialog);
+				auto spinBox = new Number(&dialog);
 				spinBox->setMaximum(INT_MAX);
 				spinBox->setValue(value);
 				layout.addRow(label, spinBox);
@@ -567,60 +569,92 @@ namespace
 	{
 		QDialog dialog(This, Qt::WindowCloseButtonHint);
 		Settings settings(&dialog);
-		QFormLayout layout(&dialog);
-		QPushButton saveButton(SAVE_SETTINGS, &dialog);
-		ui.addDisplaySettings(&dialog, &layout);
-		QCheckBox logCheck(&dialog);
-		logCheck.setChecked(ui.keepsLog());
-		layout.addRow(SAVE_LOG, &logCheck);
-		QObject::connect(&saveButton, &QPushButton::clicked, [&logCheck] { ui.setKeepsLog(logCheck.isChecked()); });
-		for (auto [value, label, keylabel] : Array<std::atomic<bool>&, const char*, const char*>{
-			{ TextThread::filterRepetition, FILTER_REPETITION, KEY_FILTER_REPETITION },
-			{ autoAttach, AUTO_ATTACH, KEY_AUTO_ATTACH },
-			{ autoAttachSavedOnly, ATTACH_SAVED_ONLY, KEY_ATTACH_SAVED_ONLY },
-			{ showSystemProcesses, SHOW_SYSTEM_PROCESSES, KEY_SHOW_SYSTEM_PROCESSES },
-		})
-		{
-			auto checkBox = new QCheckBox(&dialog);
-			checkBox->setChecked(value);
-			layout.addRow(label, checkBox);
-			QObject::connect(&saveButton, &QPushButton::clicked, [checkBox, keylabel, &settings, &value] { settings.setValue(keylabel, value = checkBox->isChecked()); });
-		}
-		for (auto [value, label, keylabel] : Array<std::atomic<int>&, const char*, const char*>{
-			{ TextThread::maxBufferSize, MAX_BUFFER_SIZE, KEY_MAX_BUFFER_SIZE },
-			{ TextThread::flushDelay, FLUSH_DELAY, KEY_FLUSH_DELAY },
-			{ TextThread::maxHistorySize, MAX_HISTORY_SIZE, KEY_MAX_HISTORY_SIZE },
-			{ TextThread::limitStringLength, LIMIT_STRING_LENGTH, KEY_LIMIT_STRING_LENGTH },
-			{ Host::defaultCodepage, DEFAULT_CODEPAGE, KEY_DEFAULT_CODEPAGE },
-		})
-		{
-			auto spinBox = new QSpinBox(&dialog);
-			spinBox->setMaximum(INT_MAX);
-			spinBox->setValue(value);
-			layout.addRow(label, spinBox);
-			QObject::connect(&saveButton, &QPushButton::clicked, [spinBox, keylabel, &settings, &value] { settings.setValue(keylabel, value = spinBox->value()); });
-		}
-		QComboBox spacingCombo(&dialog);
-		spacingCombo.addItems({ FLUSH_DELAY_SPACING_OFF, FLUSH_DELAY_SPACING_SPACE, FLUSH_DELAY_SPACING_NEWLINE });
-		spacingCombo.setCurrentIndex(TextThread::flushDelaySpacing);
-		layout.addRow(FLUSH_DELAY_SPACING, &spacingCombo);
-		QObject::connect(&saveButton, &QPushButton::clicked, [&spacingCombo, &settings] { settings.setValue(KEY_FLUSH_DELAY_SPACING, TextThread::flushDelaySpacing = spacingCombo.currentIndex()); });
+		auto* rows = new QVBoxLayout(&dialog);
+		rows->setContentsMargins(22, 20, 22, 18);
+		rows->setSpacing(16);
+		auto* tabs = new Segments(&dialog);
+		auto* pages = new QStackedWidget(&dialog);
+		auto* save = new Button(SAVE_SETTINGS, &dialog);
+		QWidget* last = save;
+		// 見出しごとの欄を作ります。保存する処理は、欄を作るときに一緒に決めます。
+		const auto page = [&](const char* name) {
+			tabs->add(name);
+			auto* widget = new QWidget(pages);
+			auto* form = new QFormLayout(widget);
+			form->setContentsMargins(2, 4, 2, 0);
+			form->setHorizontalSpacing(24);
+			form->setVerticalSpacing(12);
+			pages->addWidget(widget);
+			return form;
+		};
+		const auto check = [&](QFormLayout* form, const char* label, bool on, auto store) {
+			auto* box = new Check(label, &dialog);
+			last = box;
+			box->setChecked(on);
+			form->addRow(box);
+			QObject::connect(save, &QPushButton::clicked, box, [box, store] { store(box->isChecked()); });
+		};
+		const auto flag = [&](QFormLayout* form, const char* label, std::atomic<bool>& value, const char* key) {
+			check(form, label, value, [&settings, &value, key](bool on) { settings.setValue(key, value = on); });
+		};
+		const auto number = [&](QFormLayout* form, const char* label, std::atomic<int>& value, const char* key) {
+			auto* box = new Number(&dialog);
+			last = box;
+			box->setMaximum(INT_MAX);
+			box->setValue(value);
+			form->addRow(label, box);
+			QObject::connect(save, &QPushButton::clicked, box, [&settings, &value, box, key] { settings.setValue(key, value = box->value()); });
+		};
+		const auto choice = [&](QFormLayout* form, const char* label, const QStringList& names, int now, auto store) {
+			auto* box = new Choice(&dialog);
+			last = box;
+			box->addItems(names);
+			box->setCurrentIndex(now);
+			form->addRow(label, box);
+			QObject::connect(save, &QPushButton::clicked, box, [box, store] { store(box->currentIndex()); });
+		};
 
-		QComboBox localeCombo(&dialog);
-		assert(PROMPT == 0 && ALWAYS == 1 && NEVER == 2);
-		localeCombo.addItems({ JP_LOCALE_PROMPT, JP_LOCALE_ALWAYS, JP_LOCALE_NEVER });
-		localeCombo.setCurrentIndex(settings.value(KEY_CONFIG_JP_LOCALE, PROMPT).toInt());
-		layout.addRow(CONFIG_JP_LOCALE, &localeCombo);
-		layout.addWidget(&saveButton);
-		QObject::connect(&saveButton, &QPushButton::clicked, [&dialog, &settings, &localeCombo]
-		{
-			settings.setValue(KEY_CONFIG_JP_LOCALE, localeCombo.currentIndex());
-			dialog.accept();
-		});
-		QWidget::setTabOrder(&localeCombo, &saveButton); // 先に作った保存ボタンを、Tabキーで移る順の最後にします。
-		StyleCheckBoxes(&dialog);
+		auto* reading = page(u8"読む");
+		ui.addDisplaySettings(&dialog, reading);
+		check(reading, SAVE_LOG, ui.keepsLog(), [](bool on) { ui.setKeepsLog(on); });
+		flag(reading, FILTER_REPETITION, TextThread::filterRepetition, KEY_FILTER_REPETITION);
+
+		auto* joining = page(u8"接続");
+		flag(joining, AUTO_ATTACH, autoAttach, KEY_AUTO_ATTACH);
+		flag(joining, ATTACH_SAVED_ONLY, autoAttachSavedOnly, KEY_ATTACH_SAVED_ONLY);
+		flag(joining, SHOW_SYSTEM_PROCESSES, showSystemProcesses, KEY_SHOW_SYSTEM_PROCESSES);
+		static_assert(PROMPT == 0 && ALWAYS == 1 && NEVER == 2);
+		choice(joining, CONFIG_JP_LOCALE, { JP_LOCALE_PROMPT, JP_LOCALE_ALWAYS, JP_LOCALE_NEVER }, settings.value(KEY_CONFIG_JP_LOCALE, PROMPT).toInt(),
+			[&settings](int index) { settings.setValue(KEY_CONFIG_JP_LOCALE, index); });
+
+		auto* details = page(u8"くわしい設定");
+		number(details, FLUSH_DELAY, TextThread::flushDelay, KEY_FLUSH_DELAY);
+		choice(details, FLUSH_DELAY_SPACING, { FLUSH_DELAY_SPACING_OFF, FLUSH_DELAY_SPACING_SPACE, FLUSH_DELAY_SPACING_NEWLINE }, TextThread::flushDelaySpacing,
+			[&settings](int index) { settings.setValue(KEY_FLUSH_DELAY_SPACING, TextThread::flushDelaySpacing = index); });
+		number(details, DEFAULT_CODEPAGE, Host::defaultCodepage, KEY_DEFAULT_CODEPAGE);
+		number(details, MAX_BUFFER_SIZE, TextThread::maxBufferSize, KEY_MAX_BUFFER_SIZE);
+		number(details, MAX_HISTORY_SIZE, TextThread::maxHistorySize, KEY_MAX_HISTORY_SIZE);
+		number(details, LIMIT_STRING_LENGTH, TextThread::limitStringLength, KEY_LIMIT_STRING_LENGTH);
+
+		tabs->changed = [pages](int index, bool forward) { Scene::slide(pages, forward, [pages, index] { pages->setCurrentIndex(index); }); };
+		// 最後につなぎ、すべての欄を保存してから閉じます。
+		QObject::connect(save, &QPushButton::clicked, &dialog, &QDialog::accept);
+		auto* bottom = new QHBoxLayout;
+		bottom->addStretch();
+		bottom->addWidget(save);
+		rows->addWidget(tabs, 0, Qt::AlignLeft);
+		rows->addWidget(pages, 1);
+		rows->addLayout(bottom);
+		QWidget::setTabOrder(last, save); // 先に作った保存ボタンを、Tabキーで移る順の最後にします。
 		dialog.setWindowTitle(SETTINGS);
 		dialog.exec();
+	}
+
+	QSettings* shared = nullptr; // 32ビット版と64ビット版で共通の設定
+
+	void OpenAbout()
+	{
+		AboutDialog(This, *shared, S(ABOUT)).exec();
 	}
 
 	void ProcessConnected(DWORD processId)
@@ -738,7 +772,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 {
 	This = this;
 	const auto edition = Edition::locate(QCoreApplication::applicationDirPath(), x64);
-	ui.setup(this, *new QSettings(edition.preferences, QSettings::IniFormat, this));
+	shared = new QSettings(edition.preferences, QSettings::IniFormat, this);
+	ui.setup(this, *shared);
 	setWindowTitle(MainWindowTitle(x64));
 	// 管理者として動いているときも、普通に起動した側から画面を呼び出せるようにします。
 	ChangeWindowMessageFilterEx(reinterpret_cast<HWND>(winId()), ReviewGameMessage(), MSGFLT_ALLOW, nullptr);
@@ -766,8 +801,14 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 	});
 	advanced->addAction(RESTART_AS_ADMIN, RestartAsAdmin)->setEnabled(!IsRunningAsAdmin());
 	advanced->addSeparator();
-	advanced->addAction(u8"MojiChanについて", [] {
-		QMessageBox::about(This, u8"MojiChanについて", u8"MojiChan " MOJICHAN_VERSION u8"\nhttps://github.com/maahes-gh/MojiChan\n\n" + S(ABOUT));
+	advanced->addAction(u8"MojiChanについて", OpenAbout);
+	connect(ui.updateButton, &QPushButton::clicked, this, OpenAbout);
+	Updates::watch(this, [] {
+		const auto& latest = Updates::latest();
+		const bool available = latest.state == Updates::State::Available;
+		if (available && ui.updateButton->isHidden()) QTimer::singleShot(200, ui.updateButton, [] { ui.updateButton->shine(); });
+		ui.updateButton->setVisible(available);
+		ui.updateButton->setToolTip(Updates::describe(latest));
 	});
 
 	connect(ui.processCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [] {
@@ -799,6 +840,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 	current = &Host::GetThread(Host::console);
 	selectedHandle = current->handle;
 
+	QTimer::singleShot(0, this, [] { ui.wordmark->play(); });
 	const auto arguments = QCoreApplication::arguments();
 	if (arguments.size() == 3 && arguments.at(1) == "--review-game")
 	{
@@ -817,6 +859,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 		ShowUsageInParentConsole();
 	}
 
+	// 対応版として開いた画面では、上で戻るため問い合わせません。
+	Updates::start(*shared);
 	std::thread([] { for (; ; Sleep(10000)) AttachSavedProcesses(); }).detach();
 }
 

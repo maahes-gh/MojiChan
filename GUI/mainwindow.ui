@@ -9,23 +9,23 @@
     <property name="spacing"><number>12</number></property>
     <item>
      <layout class="QHBoxLayout" name="gameBar" stretch="0,0,1,0,0,0,0">
-      <item><widget class="QLabel" name="wordmark"><property name="accessibleName"><string>MojiChan</string></property><property name="textFormat"><enum>Qt::RichText</enum></property></widget></item>
+      <item><widget class="Wordmark" name="wordmark"><property name="accessibleName"><string>MojiChan</string></property></widget></item>
       <item><widget class="QLabel" name="gameLabel"><property name="text"><string>ゲーム</string></property><property name="buddy"><cstring>processCombo</cstring></property></widget></item>
       <item><widget class="ReaderComboBox" name="processCombo"><property name="accessibleName"><string>選んでいるゲーム</string></property></widget></item>
-      <item><widget class="QPushButton" name="attachButton"><property name="text"><string>ゲームを選択</string></property></widget></item>
-      <item><widget class="QPushButton" name="detachButton"><property name="text"><string>切断</string></property></widget></item>
-      <item><widget class="QPushButton" name="advancedButton"><property name="text"><string>詳細</string></property></widget></item>
-      <item><widget class="QPushButton" name="settingsButton"><property name="text"><string>設定</string></property></widget></item>
+      <item><widget class="Button" name="attachButton"><property name="text"><string>ゲームを選択</string></property></widget></item>
+      <item><widget class="Button" name="detachButton"><property name="text"><string>切断</string></property></widget></item>
+      <item><widget class="Button" name="advancedButton"><property name="text"><string>詳細</string></property></widget></item>
+      <item><widget class="Button" name="settingsButton"><property name="text"><string>設定</string></property></widget></item>
      </layout>
     </item>
     <item>
      <layout class="QHBoxLayout" name="sourceBar" stretch="0,1,0,0">
       <item><widget class="QLabel" name="sourceLabel"><property name="text"><string>抽出元</string></property><property name="buddy"><cstring>ttCombo</cstring></property></widget></item>
       <item><widget class="ReaderComboBox" name="ttCombo"><property name="maxVisibleItems"><number>16</number></property></widget></item>
-      <item><widget class="QPushButton" name="recommendButton"><property name="text"><string>おすすめを選ぶ</string></property>
+      <item><widget class="Button" name="recommendButton"><property name="text"><string>おすすめを選ぶ</string></property>
        <property name="toolTip"><string>物語の本文と判定した抽出元に切り替えます。</string></property>
       </widget></item>
-      <item><widget class="QPushButton" name="showAllButton"><property name="text"><string>すべて表示</string></property><property name="checkable"><bool>true</bool></property>
+      <item><widget class="Button" name="showAllButton"><property name="text"><string>すべて表示</string></property><property name="checkable"><bool>true</bool></property>
        <property name="toolTip"><string>重複や文字化けで隠した抽出元も一覧に出します。もう一度押すと隠します。</string></property>
       </widget></item>
      </layout>
@@ -36,17 +36,17 @@
       <property name="contextMenuPolicy"><enum>Qt::CustomContextMenu</enum></property>
       <property name="undoRedoEnabled"><bool>false</bool></property>
       <property name="readOnly"><bool>true</bool></property>
-      <property name="placeholderText"><string>上の「ゲームを選択」を押して、起動中のゲームを選んでください。</string></property>
      </widget>
     </item>
     <item>
-     <layout class="QHBoxLayout" name="readerBar" stretch="1,0,0">
-      <item><widget class="QLabel" name="statusLabel"><property name="textFormat"><enum>Qt::PlainText</enum></property><property name="alignment"><set>Qt::AlignLeft|Qt::AlignVCenter</set></property></widget></item>
-      <item><widget class="QCheckBox" name="autoCopyBox">
+     <layout class="QHBoxLayout" name="readerBar" stretch="0,1,0,0">
+      <item><widget class="Button" name="updateButton"><property name="visible"><bool>false</bool></property><property name="text"><string>更新あり</string></property></widget></item>
+      <item><widget class="Notice" name="statusLabel"><property name="textFormat"><enum>Qt::PlainText</enum></property><property name="alignment"><set>Qt::AlignLeft|Qt::AlignVCenter</set></property></widget></item>
+      <item><widget class="Check" name="autoCopyBox">
        <property name="text"><string>自動コピー</string></property>
        <property name="toolTip"><string>新しい文章が届くたびにクリップボードへコピーします。前のコピー内容は上書きされます。</string></property>
       </widget></item>
-      <item><widget class="QPushButton" name="saveButton"><property name="text"><string>履歴を保存</string></property>
+      <item><widget class="Button" name="saveButton"><property name="text"><string>履歴を保存</string></property>
        <property name="toolTip"><string>表示中の文章をテキストファイルに保存します(Ctrl+S)。</string></property>
       </widget></item>
      </layout>
@@ -58,6 +58,10 @@
   <customwidget><class>ReaderSurface</class><extends>QWidget</extends><header>readerstyle.h</header><container>1</container></customwidget>
   <customwidget><class>ReaderComboBox</class><extends>QComboBox</extends><header>readerstyle.h</header></customwidget>
   <customwidget><class>ReaderText</class><extends>QPlainTextEdit</extends><header>readerstyle.h</header></customwidget>
+  <customwidget><class>Button</class><extends>QPushButton</extends><header>controls.h</header></customwidget>
+  <customwidget><class>Check</class><extends>QCheckBox</extends><header>controls.h</header></customwidget>
+  <customwidget><class>Wordmark</class><extends>QWidget</extends><header>controls.h</header></customwidget>
+  <customwidget><class>Notice</class><extends>QLabel</extends><header>controls.h</header></customwidget>
  </customwidgets>
  <resources/>
  <connections/>

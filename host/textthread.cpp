@@ -221,7 +221,8 @@ void TextThread::Flush()
 			const auto limit = static_cast<size_t>((std::max)(0, maxHistorySize.load()));
 			if (text.size() > limit)
 			{
-				size_t cut = text.size() - limit;
+				// 古い文を消すと残りをすべて前に詰めるので、1文ごとではなく、上限の8分の1ずつまとめて消します。
+				size_t cut = text.size() - limit + limit / 8;
 				if (cut < text.size() && IS_LOW_SURROGATE(text.at(cut))) ++cut;
 				text.erase(0, cut);
 			}

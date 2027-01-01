@@ -1,5 +1,6 @@
 #include "attachprocessdialog.h"
-#include "readerstyle.h"
+#include "controls.h"
+#include "theme.h"
 #include <QLabel>
 #include <QPainter>
 #include <QScrollBar>
@@ -14,7 +15,7 @@ extern const char* HIDE_NO_TITLE_PROCESS;
 namespace
 {
 	constexpr bool IS_64 = sizeof(void*) == 8;
-	enum Role { Id = Qt::UserRole, Is64, Windowed, Detail };
+	enum Role { Id = Qt::UserRole, Is64, Windowed, Detail, Path };
 
 	// ゲームの題名を大きく、実行ファイル名などを2行目に小さく描きます。
 	class ProcessDelegate final : public QStyledItemDelegate
@@ -31,23 +32,26 @@ namespace
 		{
 			auto item = option;
 			initStyleOption(&item, index);
-			const auto icon = item.icon;
-			item.text.clear();
-			item.icon = QIcon();
-			item.features &= ~QStyleOptionViewItem::HasDecoration;
-			item.widget->style()->drawControl(QStyle::CE_ItemViewItem, &item, painter, item.widget);
-
+			const auto icon = ProcessList::iconFor(index.data(Path).toString());
 			painter->save();
-			const bool selected = item.state & QStyle::State_Selected;
+			const auto& t = theme();
+			// 選んだ行の帯は一覧の側で描きます。ここではカーソルのある行だけを淡く塗ります。
+			if ((item.state & QStyle::State_MouseOver) && !(item.state & QStyle::State_Selected))
+			{
+				painter->setRenderHint(QPainter::Antialiasing);
+				painter->setPen(Qt::NoPen);
+				painter->setBrush(t.fill);
+				painter->drawRoundedRect(item.rect, 6, 6);
+			}
 			auto area = item.rect.adjusted(12, 8, -12, -8);
 			icon.paint(painter, QRect(area.left(), item.rect.center().y() - 13, 28, 28));
 			area.setLeft(area.left() + 40);
-			painter->setPen(item.palette.color(selected ? QPalette::HighlightedText : QPalette::Text));
+			painter->setPen(t.ink);
 			painter->drawText(area, Qt::AlignLeft | Qt::AlignTop,
 				item.fontMetrics.elidedText(index.data().toString(), Qt::ElideRight, area.width()));
 			const auto font = smaller(item.font);
 			painter->setFont(font);
-			if (!selected) painter->setPen(item.palette.color(QPalette::PlaceholderText));
+			painter->setPen(t.second);
 			painter->drawText(area, Qt::AlignLeft | Qt::AlignBottom,
 				QFontMetrics(font).elidedText(index.data(Detail).toString(), Qt::ElideRight, area.width()));
 			painter->restore();
@@ -77,8 +81,10 @@ AttachProcessDialog::AttachProcessDialog(QWidget* parent, std::vector<ProcessInf
 	ui.processList->setAccessibleName(u8"起動中のゲーム");
 	ui.filterNoTitleCheckbox->setText(HIDE_NO_TITLE_PROCESS);
 	ui.filterNoTitleCheckbox->setChecked(true);
-	StyleCheckBoxes(this);
-	ui.buttonBox->button(QDialogButtonBox::Ok)->setDefault(true);
+	action = new Button(this);
+	ui.buttonBox->addButton(action, QDialogButtonBox::AcceptRole);
+	ui.buttonBox->addButton(new Button(u8"キャンセル", this), QDialogButtonBox::RejectRole);
+	action->setDefault(true);
 	layout()->setContentsMargins(20, 18, 20, 18);
 	layout()->setSpacing(14);
 	resize(640, 500);
@@ -159,9 +165,10 @@ bool AttachProcessDialog::needsOtherEdition() const
 
 void AttachProcessDialog::updateAction()
 {
-	auto* action = ui.buttonBox->button(QDialogButtonBox::Ok);
 	const bool other = needsOtherEdition();
-	action->setEnabled(SelectedProcessId() != 0);
+	const bool ready = SelectedProcessId() != 0;
+	if (ready && !action->isEnabled() && isVisible()) action->shine();
+	action->setEnabled(ready);
 	action->setText(other ? u8"対応版を開く" : u8"決定");
 	ui.label->setText(!notice.isEmpty() ? notice : other ? QString(u8"%1ビットのゲームです。次に開く専用の画面でも「決定」を押してください。")
 		.arg(IS_64 ? 32 : 64) : QString(ATTACH_INFO));
@@ -216,7 +223,7 @@ void AttachProcessDialog::updateList(const std::vector<ProcessInfo>& processes)
 		if (row >= 0 && item->text() == title && item->data(Detail).toString() == line) continue;
 		changed = true;
 		item->setText(title);
-		item->setIcon(info.icon);
+		item->setData(info.path, Path);
 		item->setEditable(false);
 		item->setToolTip(QString(u8"%1\nプロセスID: %2").arg(info.path.isEmpty() ? info.processName : info.path).arg(info.processId));
 		item->setData(uint(info.processId), Id);

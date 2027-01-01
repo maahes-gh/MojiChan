@@ -4,9 +4,12 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
-#include <QtWinExtras/QtWin>
+#include <QPixmap>
 #include <shellapi.h>
 #include <algorithm>
+
+// Qtの本体に入っている変換です。アイコン1つのために別のDLLを同梱せずに済みます。
+Q_GUI_EXPORT QPixmap qt_pixmapFromWinHICON(HICON icon);
 
 namespace
 {
@@ -42,6 +45,23 @@ bool ProcessList::isGameRenderer(const QString& path)
 	return true;
 }
 
+QIcon ProcessList::iconFor(const QString& path)
+{
+	static QHash<QString, QIcon> icons;
+	auto& icon = icons[path];
+	if (!icon.isNull()) return icon;
+	HICON handle = nullptr;
+	ExtractIconExW(path.toStdWString().c_str(), 0, &handle, nullptr, 1);
+	QPixmap image(32, 32);
+	if (handle)
+	{
+		image = qt_pixmapFromWinHICON(handle);
+		DestroyIcon(handle);
+	}
+	else image.fill(Qt::transparent);
+	return icon = QIcon(image);
+}
+
 std::vector<ProcessInfo> ProcessList::read()
 {
 	QHash<DWORD, int> order;
@@ -69,22 +89,6 @@ std::vector<ProcessInfo> ProcessList::read()
 		if (info.processName.compare(self, Qt::CaseInsensitive) == 0) continue;
 		const auto window = order.constFind(id);
 		info.windowTitle = window == order.cend() ? QString() : windows[*window].title;
-		if (info.icon.isNull())
-		{
-			HICON icon = nullptr;
-			ExtractIconExW(path->c_str(), 0, &icon, nullptr, 1);
-			if (icon)
-			{
-				info.icon = QIcon(QtWin::fromHICON(icon));
-				DestroyIcon(icon);
-			}
-			else
-			{
-				QPixmap blank(32, 32);
-				blank.fill(Qt::transparent);
-				info.icon = QIcon(blank);
-			}
-		}
 		found.insert(id, info);
 		result.push_back(info);
 	}

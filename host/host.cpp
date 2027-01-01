@@ -32,7 +32,8 @@ namespace
 		{
 			if (!view) return {};
 			std::scoped_lock lock(viewMutex);
-			for (auto hook : view) if (hook.address == addr) return hook;
+			// 1件が数百バイトあるので、場所だけを比べ、見つかった1件だけを写します。
+			for (const auto& hook : view) if (hook.address == addr) return hook;
 			return {};
 		}
 

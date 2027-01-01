@@ -23,22 +23,22 @@
       <widget class="QLineEdit" name="processEdit"/>
      </item>
      <item>
-      <widget class="QCheckBox" name="filterNoTitleCheckbox"/>
+      <widget class="Check" name="filterNoTitleCheckbox"/>
      </item>
     </layout>
    </item>
    <item>
-    <widget class="QListView" name="processList"/>
+    <widget class="GameList" name="processList"/>
    </item>
    <item>
-    <widget class="QDialogButtonBox" name="buttonBox">
-     <property name="standardButtons">
-      <set>QDialogButtonBox::Cancel|QDialogButtonBox::Ok</set>
-     </property>
-    </widget>
+    <widget class="QDialogButtonBox" name="buttonBox"/>
    </item>
   </layout>
  </widget>
+ <customwidgets>
+  <customwidget><class>Check</class><extends>QCheckBox</extends><header>controls.h</header></customwidget>
+  <customwidget><class>GameList</class><extends>QListView</extends><header>controls.h</header></customwidget>
+ </customwidgets>
  <resources/>
  <connections/>
 </ui>

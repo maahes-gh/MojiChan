@@ -67,10 +67,12 @@ private:
 	int suggested = -1;
 	quint64 turn = 0; // 届いた文をまとめて判定した回数
 	QTimer* previewTimer = nullptr;
+	QTimer* tidyTimer = nullptr; // 抽出元が消えた後の判定をまとめます
 	QMutex previewLock;
 	QHash<qint64, QStringList> pending;
 	QVector<Moji::Sample> samples;
 	QVector<Moji::Assessment> ranking; // samplesと同じ順の判定結果
+	QVector<QString> identities; // samplesと同じ順の、次の起動でも変わらない名前
 	struct Game
 	{
 		QString key, choice, log; // 設定の名前、前回選んだ抽出元、自動保存先

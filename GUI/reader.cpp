@@ -1,4 +1,5 @@
 #include "reader.h"
+#include "theme.h"
 
 #include <QApplication>
 #include <QDateTime>
@@ -14,7 +15,6 @@
 #include <QScrollBar>
 #include <QListView>
 #include <QStandardItemModel>
-#include <QStyle>
 #include <QSettings>
 #include <QTextDocument>
 #include <utility>
@@ -44,7 +44,6 @@ void Reader::setup(QMainWindow* window, QSettings& settings)
 	font.fromString(settings.value("Font", font.toString()).toString());
 	setReadingFont(font);
 	applyTheme(darkMode());
-	StyleCheckBoxes(centralWidget); // 画面全体の配色より後に設定しないと、枠と余白が付きません。
 	centralWidget->alignControls();
 	centralWidget->setFocus();
 	autoCopyBox->setChecked(settings.value("Auto copy game text", false).toBool());
@@ -56,22 +55,25 @@ void Reader::setup(QMainWindow* window, QSettings& settings)
 		detachButton->setEnabled(index >= 0);
 		processCombo->setToolTip(processCombo->itemData(index, Qt::ToolTipRole).toString());
 		// 選ぶ前だけ金色で目立たせ、読んでいる間はほかのボタンと同じ見た目にします。
-		attachButton->setProperty("primary", index < 0);
-		attachButton->style()->unpolish(attachButton);
-		attachButton->style()->polish(attachButton);
-		textOutput->setPlaceholderText(index < 0 ? u8"上の「ゲームを選択」を押して、起動中のゲームを選んでください。"
+		attachButton->setPrimary(index < 0);
+		textOutput->setHint(index < 0 ? u8"上の「ゲームを選択」を押して、起動中のゲームを選んでください。"
 			: u8"ゲームの文章を進めてください。本文が届くと、自動で表示します。");
 	};
 	processCombo->showNameOnly(u8"ゲームは未選択です");
 	QObject::connect(processCombo, qOverload<int>(&QComboBox::currentIndexChanged), window, gameChanged);
 	gameChanged(processCombo->currentIndex());
 	ttCombo->setView(new QListView(ttCombo));
+	ttCombo->showMarks();
 	recommendButton->setEnabled(false);
 	showAllButton->setEnabled(false);
 	previewTimer = new QTimer(window);
 	previewTimer->setSingleShot(true);
 	previewTimer->setInterval(350);
 	QObject::connect(previewTimer, &QTimer::timeout, window, [this] { refreshSources(); });
+	tidyTimer = new QTimer(window);
+	tidyTimer->setSingleShot(true);
+	tidyTimer->setInterval(50);
+	QObject::connect(tidyTimer, &QTimer::timeout, window, [this] { updateSources(); });
 	logTimer = new QTimer(window);
 	logTimer->setSingleShot(true);
 	logTimer->setInterval(1000);
@@ -91,7 +93,7 @@ void Reader::setup(QMainWindow* window, QSettings& settings)
 		const auto error = saveUtf8(path, snapshot);
 		if (!error.isEmpty())
 			QMessageBox::warning(window, u8"保存できませんでした", u8"保存先と空き容量を確認してください。\n" + error);
-		else statusLabel->setText(u8"保存しました");
+		else statusLabel->say(u8"保存しました", Notice::Done);
 	});
 }
 
@@ -129,25 +131,29 @@ void Reader::setDarkMode(bool dark)
 
 void Reader::addDisplaySettings(QDialog* dialog, QFormLayout* layout)
 {
-	auto* darkBox = new QCheckBox(dialog);
+	auto* darkBox = new Check(u8"ダークモード", dialog);
 	darkBox->setObjectName("darkBox");
 	darkBox->setChecked(darkMode());
-	layout->addRow(u8"ダークモード", darkBox);
+	layout->addRow(darkBox);
 	darkBox->setFocus(); // 開いた直後にキーを押しても、保存ボタンが反応しないようにします。
-	auto* sizeBox = new QSpinBox(dialog);
+	auto* sizeBox = new Number(dialog);
 	sizeBox->setObjectName("fontSizeBox");
 	sizeBox->setRange(MinimumFontSize, MaximumFontSize);
 	sizeBox->setSuffix(" pt");
 	sizeBox->setValue(textOutput->font().pointSize());
 	layout->addRow(u8"文字サイズ", sizeBox);
-	QObject::connect(darkBox, &QCheckBox::toggled, dialog, [this](bool dark) { setDarkMode(dark); });
+	// 切り替えた欄を中心に、新しい配色が円の形で広がります。
+	const auto change = [this, darkBox](const QList<QWidget*>& windows, bool dark) {
+		Scene::reveal(windows, darkBox->mapToGlobal(QPoint(10, darkBox->height() / 2)), [&] { setDarkMode(dark); });
+	};
+	QObject::connect(darkBox, &QCheckBox::toggled, dialog, [this, dialog, change](bool dark) { change({ centralWidget->window(), dialog }, dark); });
 	QObject::connect(sizeBox, qOverload<int>(&QSpinBox::valueChanged), dialog, [this](int size) {
 		QFont font = textOutput->font();
 		font.setPointSize(size);
 		setReadingFont(font);
 	});
-	QObject::connect(dialog, &QDialog::rejected, dialog, [this, dark = darkMode(), font = textOutput->font()] {
-		if (darkMode() != dark) setDarkMode(dark);
+	QObject::connect(dialog, &QDialog::rejected, dialog, [this, change, dark = darkMode(), font = textOutput->font()] {
+		if (darkMode() != dark) change({ centralWidget->window() }, dark);
 		if (textOutput->font() != font) setReadingFont(font);
 	});
 }
@@ -168,6 +174,7 @@ void Reader::showHistory(const QString& text, quint64 sequence)
 	unrecorded = text.right(int(qMin<quint64>(sequence > position ? sequence - position : 0, text.size())));
 	textOutput->setPlainText(text);
 	textOutput->moveCursor(QTextCursor::End);
+	textOutput->settle();
 }
 
 bool Reader::appendSentence(qint64 id, const QString& text, quint64 sequence)
@@ -186,6 +193,7 @@ bool Reader::appendSentence(qint64 id, const QString& text, quint64 sequence)
 	cursor.movePosition(QTextCursor::End);
 	const auto line = text.endsWith('\n') ? text : text + '\n';
 	cursor.insertText(line);
+	textOutput->arrived(line.size());
 	if (atBottom) scroll->setValue(scroll->maximum());
 	if (sample.process) unrecorded += line;
 	recordShown();
@@ -238,7 +246,7 @@ void Reader::setKeepsLog(bool keep)
 void Reader::updateActions()
 {
 	saveButton->setEnabled(canExport && !textOutput->document()->isEmpty());
-	statusLabel->setText(logError.isEmpty() ? QString() : QString(u8"履歴を自動保存できません"));
+	statusLabel->say(logError.isEmpty() ? QString() : QString(u8"履歴を自動保存できません"), Notice::Alarm);
 }
 
 namespace
@@ -258,9 +266,10 @@ namespace
 void Reader::addSource(qint64 id, quint32 process, const QString& label, const QString& key, const QString& details, const QString& identity)
 {
 	samples.append(Moji::Sample{ id, process, {} });
+	identities.append(stableIdentity(identity));
+	ranking.resize(samples.size());
 	ttCombo->addItem(label, key);
 	ttCombo->setItemData(samples.size() - 1, details, Qt::ToolTipRole);
-	ttCombo->setItemData(samples.size() - 1, stableIdentity(identity), Qt::UserRole + 1);
 	if (process && process != processCombo->currentData().toUInt()) setSourceVisible(samples.size() - 1, false);
 }
 
@@ -273,8 +282,12 @@ void Reader::removeSource(int index)
 	if (game != games.end() && game->autoId == source.id) game->autoId = -1;
 	recorded.remove(source.id);
 	samples.removeAt(index);
+	identities.removeAt(index);
+	ranking.removeAt(index);
+	suggested = suggested == index ? -1 : suggested - (suggested > index);
 	ttCombo->removeItem(index);
-	updateSources(); // 切断中は残りの抽出元も続けて消えるので、画面は動かしません。
+	// 切断中は残りの抽出元も続けて消えるので、判定のやり直しは最後に1度だけにします。
+	tidyTimer->start();
 }
 
 void Reader::queuePreview(qint64 id, QString text)
@@ -372,6 +385,9 @@ void Reader::updateSources()
 		default: type = u8"候補"; break;
 		}
 		if (result.duplicate) type = u8"重複候補";
+		ttCombo->setItemData(i, i == suggested ? ReaderComboBox::Suggested : result.duplicate ? ReaderComboBox::Other
+			: result.kind == Moji::Kind::Body ? ReaderComboBox::Body : result.kind == Moji::Kind::Name ? ReaderComboBox::Name : ReaderComboBox::Other,
+			ReaderComboBox::Mark);
 		auto preview = latest.left(48);
 		if (!preview.isEmpty() && preview.at(preview.size() - 1).isHighSurrogate()) preview.chop(1);
 		const auto label = QString(u8"%1 %2　%3").arg(type).arg(sample.id).arg(preview);
@@ -501,7 +517,7 @@ void Reader::remember(int index)
 	if (it == games.end()) return;
 	it->manualId = samples.at(index).id;
 	if (!process || it->key.isEmpty()) return;
-	const auto identity = ttCombo->itemData(index, Qt::UserRole + 1).toString();
+	const auto& identity = identities.at(index);
 	if (identity.isEmpty()) return;
 	it->choice = identity;
 	preferences->setValue(it->key, identity);
@@ -532,9 +548,20 @@ int Reader::restoredSource() const
 	int match = -1;
 	for (int i = 0; i < samples.size(); ++i)
 	{
-		if (samples.at(i).process != process || ttCombo->itemData(i, Qt::UserRole + 1).toString() != it->choice) continue;
+		if (samples.at(i).process != process || identities.at(i) != it->choice) continue;
 		if (match >= 0) return -1;
 		match = i;
 	}
 	return match;
+}
+
+void Reader::applyTheme(bool dark)
+{
+	const QFont reading = textOutput->font();
+	setTheme(dark);
+	// 配色を設定し直すと、本文と案内文の文字が起動時のものに戻るため、変更前の文字を設定し直します。
+	textOutput->setFont(reading);
+	textOutput->viewport()->setFont(reading);
+	for (auto* window : QApplication::topLevelWidgets()) if (window->isVisible() && window->windowType() != Qt::Popup) Scene::paintTitleBar(window);
+	centralWidget->update();
 }

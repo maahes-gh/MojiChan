@@ -16,7 +16,6 @@ struct ProcessInfo
 	bool is64Bit = false;
 	bool isRenderer = false; // ブラウザーと同じ仕組みのゲームで、文章の表示を受け持つ子プログラム
 	bool known = false; // 前に抽出元を選んだゲーム
-	QIcon icon;
 	QString path;
 };
 
@@ -29,6 +28,8 @@ public:
 	std::vector<ProcessInfo> read();
 	// 描画用のプログラムのうち、ゲームのものらしいか。一般のアプリの内部プログラムを一覧に混ぜないために使います。
 	static bool isGameRenderer(const QString& path);
+	// 読み込みに時間がかかるので、行を描くときに初めて読み、同じプログラムには使い回します。
+	static QIcon iconFor(const QString& path);
 
 private:
 	bool showSystem;

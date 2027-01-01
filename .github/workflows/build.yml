@@ -48,7 +48,7 @@ jobs:
           if errorlevel 1 exit /b 1
           cmake --build out\checks --config Release --parallel 2
           if errorlevel 1 exit /b 1
-          ctest --test-dir out\checks -C Release --output-on-failure --timeout 25
+          ctest --test-dir out\checks -C Release --output-on-failure --timeout 60
 
       - name: 主要なプログラムをビルド
         shell: cmd

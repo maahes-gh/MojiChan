@@ -1,54 +1,46 @@
 #include "readerstyle.h"
-#include "reader.h"
-#include <QApplication>
-#include <QPainter>
-#include <QProxyStyle>
+#include "theme.h"
 #include <QAbstractItemView>
+#include <QDateTime>
 #include <QEvent>
+#include <QPainter>
+#include <QScrollBar>
 #include <QStyleOption>
+#include <QStyledItemDelegate>
 #include <QStylePainter>
+#include <QTextBlock>
+#include <QTextLayout>
+#include <cmath>
 
 namespace
 {
-	// 標準の操作やキーボード入力を保ち、チェックと矢印だけを描き分けます。
-	class ReaderStyle final : public QProxyStyle
+	constexpr int LetterTime = 26, FadeTime = 240; // 案内文の1文字ごとの間隔と、1文字が現れる時間
+
+	// 抽出元の種類を、色と形の両方で示します。
+	class SourceDelegate final : public QStyledItemDelegate
 	{
 	public:
-		ReaderStyle() : QProxyStyle("Fusion") {}
-
-		void drawPrimitive(PrimitiveElement element, const QStyleOption* opt,
-			QPainter* painter, const QWidget* widget) const override
+		using QStyledItemDelegate::QStyledItemDelegate;
+		void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
 		{
-			if (element != PE_IndicatorCheckBox)
-				return QProxyStyle::drawPrimitive(element, opt, painter, widget);
-
 			painter->save();
+			const auto& t = theme();
+			if (option.state & (QStyle::State_Selected | QStyle::State_MouseOver)) painter->fillRect(option.rect, t.chosen);
 			painter->setRenderHint(QPainter::Antialiasing);
-			if (!(opt->state & State_Enabled)) painter->setOpacity(.5);
-			const QPointF center = QRectF(opt->rect).center();
-			painter->translate(center);
-			const bool checked = opt->state & State_On;
-			const bool active = opt->state & (State_HasFocus | State_MouseOver);
-			const auto gold = opt->palette.highlight().color();
-			const qreal side = qMin(opt->rect.width(), opt->rect.height()) - 1;
-			painter->setPen(checked || active ? gold : opt->palette.mid().color());
-			painter->setBrush(checked ? gold : Qt::transparent);
-			painter->drawRoundedRect(QRectF(-side/2, -side/2, side, side), 3, 3);
-			if (checked)
-			{
-				painter->setPen(QPen(opt->palette.highlightedText().color(), 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-				painter->drawPolyline(QPolygonF() << QPointF(-3.5, 0) << QPointF(-1, 2.5) << QPointF(3.5, -2.5));
-			}
+			const auto kind = index.data(ReaderComboBox::Mark).toInt();
+			const QPointF middle(option.rect.left() + 15, option.rect.center().y() + 1);
+			const auto color = kind == ReaderComboBox::Suggested ? t.sign : kind == ReaderComboBox::Body ? t.sky : kind == ReaderComboBox::Name ? t.violet : t.muted;
+			painter->setPen(QPen(color, 1.5));
+			painter->setBrush(kind == ReaderComboBox::Other ? Qt::NoBrush : QBrush(color));
+			if (kind == ReaderComboBox::Name) painter->drawRoundedRect(QRectF(middle - QPointF(3.4, 3.4), QSizeF(6.8, 6.8)), 1.5, 1.5);
+			else painter->drawEllipse(middle, kind == ReaderComboBox::Other ? 3.2 : 3.8, kind == ReaderComboBox::Other ? 3.2 : 3.8);
+			painter->setPen(t.ink);
+			const auto area = option.rect.adjusted(28, 0, -8, 0);
+			painter->drawText(area, Qt::AlignVCenter | Qt::AlignLeft,
+				option.fontMetrics.elidedText(index.data().toString(), Qt::ElideRight, area.width()));
 			painter->restore();
 		}
 	};
-}
-
-void StyleCheckBoxes(QWidget* window)
-{
-	auto style = new ReaderStyle;
-	style->setParent(window);
-	for (auto* box : window->findChildren<QCheckBox*>()) box->setStyle(style);
 }
 
 void ReaderSurface::alignControls()
@@ -78,7 +70,7 @@ void ReaderSurface::resizeEvent(QResizeEvent* event)
 {
 	QWidget::resizeEvent(event);
 	// 狭い画面ではロゴを短い見出しに替えます。どちらでも2つの一覧の左端をそろえます。
-	auto* mark = findChild<QLabel*>("wordmark");
+	auto* mark = findChild<Wordmark*>("wordmark");
 	auto* game = findChild<QLabel*>("gameLabel");
 	auto* source = findChild<QLabel*>("sourceLabel");
 	if (!mark || !game || !source) return;
@@ -102,11 +94,21 @@ QSize ReaderSurface::minimumSizeHint() const
 	return { size.width() - extraWidth, size.height() };
 }
 
+void ReaderSurface::paintEvent(QPaintEvent*)
+{
+	QPainter painter(this);
+	paintBackdrop(painter, this);
+}
+
+ReaderComboBox::ReaderComboBox(QWidget* parent) : Choice(parent), connected(this, 900, [this] { update(); }) {}
+
+void ReaderComboBox::showMarks() { view()->setItemDelegate(new SourceDelegate(view())); }
+
 void ReaderComboBox::showNameOnly(const QString& text)
 {
 	nameOnly = true;
 	emptyText = text;
-	connect(model(), &QAbstractItemModel::rowsInserted, this, [this] { updateMode(); });
+	connect(model(), &QAbstractItemModel::rowsInserted, this, [this] { updateMode(); connected.run(isVisible() ? 900 : 0); });
 	connect(model(), &QAbstractItemModel::rowsRemoved, this, [this] { updateMode(); });
 	updateMode();
 }
@@ -122,13 +124,30 @@ void ReaderComboBox::updateMode()
 
 void ReaderComboBox::paintEvent(QPaintEvent*)
 {
+	const auto& t = theme();
 	if (nameOnly && count() < 2)
 	{
 		QPainter painter(this);
-		const auto text = count() ? currentText() : emptyText;
-		painter.setPen(palette().color(QPalette::Active, count() ? QPalette::Text : QPalette::PlaceholderText));
-		painter.drawText(rect().adjusted(13, 0, -6, 0), Qt::AlignVCenter | Qt::AlignLeft,
-			fontMetrics().elidedText(text, Qt::ElideRight, width() - 19));
+		if (!count())
+		{
+			painter.setPen(t.muted);
+			painter.drawText(rect().adjusted(13, 0, -6, 0), Qt::AlignVCenter | Qt::AlignLeft,
+				fontMetrics().elidedText(emptyText, Qt::ElideRight, width() - 19));
+			return;
+		}
+		// 接続すると水色の印が弾み、輪が1度だけ広がります。切断すると印ごと消えます。
+		painter.setRenderHint(QPainter::Antialiasing);
+		const double ms = connected.now();
+		const QPointF middle(18, height() / 2. + .5);
+		const double ring = stage(ms, 140, 760, Ease::Enter), size = 4 * stage(ms, 0, 420, Ease::Pop), come = stage(ms, 60, 420, Ease::Enter);
+		painter.setPen(QPen(faded(t.sky, 1 - ring), 1.6));
+		painter.drawEllipse(middle, 4 + 9 * ring, 4 + 9 * ring);
+		painter.setPen(Qt::NoPen);
+		painter.setBrush(t.sky);
+		painter.drawEllipse(middle, size, size);
+		painter.setPen(faded(t.ink, come));
+		painter.drawText(QRectF(rect()).adjusted(31 + 10 * (1 - come), 0, 0, 0), Qt::AlignVCenter | Qt::AlignLeft,
+			fontMetrics().elidedText(currentText(), Qt::ElideRight, width() - 37));
 		return;
 	}
 	QStylePainter painter(this);
@@ -136,115 +155,187 @@ void ReaderComboBox::paintEvent(QPaintEvent*)
 	initStyleOption(&option);
 	const auto brief = currentData(ShortText).toString();
 	if (!brief.isEmpty()) option.currentText = brief;
-	painter.setPen(palette().color(QPalette::Text));
+	painter.setPen(t.ink);
 	painter.drawComplexControl(QStyle::CC_ComboBox, option);
 	painter.drawControl(QStyle::CE_ComboBoxLabel, option);
-	painter.setRenderHint(QPainter::Antialiasing);
-	painter.translate(width() - 16, height() / 2);
-	painter.setPen(QPen(hasFocus() ? palette().highlight().color() : palette().placeholderText().color(),
-		1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-	painter.drawPolyline(QPolygonF() << QPointF(-4, -2) << QPointF(0, 2) << QPointF(4, -2));
+	paintArrow(painter);
 }
+
+ReaderText::ReaderText(QWidget* parent) : QPlainTextEdit(parent),
+	typing(this, 0, [this] { if (document()->isEmpty()) viewport()->update(hintArea.isEmpty() ? viewport()->rect() : hintArea); }),
+	travel(this, 1, [this] { viewport()->update(ribbonArea()); }),
+	letters(this, 0, [this] { revealLetters(); })
+{}
 
 void ReaderText::changeEvent(QEvent* event)
 {
 	QPlainTextEdit::changeEvent(event);
-	// 案内文は内側の描画領域の文字サイズで表示されます。配色を設定すると本文欄から引き継がれなくなるため、ここで合わせます。
+	// 配色を設定すると本文欄の文字サイズが描画領域に引き継がれなくなるため、ここで合わせます。
 	if (event->type() == QEvent::FontChange) viewport()->setFont(font());
 }
 
-void ReaderSurface::paintEvent(QPaintEvent*)
+void ReaderText::setHint(const QString& text)
 {
-	QPainter painter(this);
-	const bool dark = palette().window().color().lightness() < 128;
-	painter.fillRect(rect(), palette().window());
-	// 画面に対する相対座標を使い、背景画像や外部のフォントに依存しません。
-	painter.scale(width(), height());
-	auto glow = [&](qreal x, qreal y, qreal radius, const QColor& tint) {
-		QRadialGradient gradient(x, y, radius);
-		gradient.setColorAt(0, tint);
-		gradient.setColorAt(1, Qt::transparent);
-		painter.fillRect(QRectF(0, 0, 1, 1), gradient);
-	};
-	glow(.08, .04, .62, dark ? "#1a2035" : "#e2e7f6");
-	glow(.94, .18, .48, dark ? "#151725" : "#edf0f7");
-	glow(.19, .98, .38, dark ? "#101423" : "#edf0f7");
-	glow(.81, .96, .48, dark ? "#2a2115" : "#fbecd0");
+	if (text == hint) return;
+	hint = text;
+	hintArea = {};
+	setAccessibleDescription(text);
+	typeHint();
 }
 
-void Reader::applyTheme(bool dark)
-{
-	const QColor base(dark ? "#0c0c10" : "#ffffff");
-	const QColor surface(dark ? "#151517" : "#f7f7f8");
-	const QColor ink(dark ? "#f4f2ee" : "#171717");
-	const QColor gold(dark ? "#d4b483" : "#806133");
-	const QColor onGold(dark ? "#19140e" : "#ffffff");
-	const QColor muted(dark ? "#a1a1aa" : "#66666d");
-	QPalette palette;
-	for (auto role : { QPalette::WindowText, QPalette::Text, QPalette::ButtonText, QPalette::ToolTipText })
-	{
-		palette.setColor(role, ink);
-		palette.setColor(QPalette::Disabled, role, muted);
-	}
-	palette.setColor(QPalette::Window, base);
-	palette.setColor(QPalette::Base, surface);
-	palette.setColor(QPalette::AlternateBase, base);
-	palette.setColor(QPalette::Button, surface);
-	palette.setColor(QPalette::Mid, dark ? "#8d8d95" : "#77777e");
-	palette.setColor(QPalette::ToolTipBase, surface);
-	palette.setColor(QPalette::PlaceholderText, muted);
-	palette.setColor(QPalette::Highlight, gold);
-	palette.setColor(QPalette::HighlightedText, onGold);
-	const QFont reading = textOutput->font();
-	QApplication::setPalette(palette);
+void ReaderText::typeHint() { if (isVisible()) typing.run(hint.size() * LetterTime + FadeTime + 1900); }
 
-	QFont title("Segoe UI", 18, QFont::Bold);
-	title.setLetterSpacing(QFont::AbsoluteSpacing, -0.8);
-	wordmark->setFont(title);
-	wordmark->setText(QString("MojiChan<span style='color:%1'>.</span>").arg(gold.name()));
-	wordmark->setIndent(0);
-	wordmark->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-	// 接続や設定の画面にも同じボタンと入力欄を使います。
-	qApp->setStyleSheet(QString(R"(
-		QLabel#wordmark { padding-right: 6px; }
-		QLabel#gameLabel, QLabel#sourceLabel { color: %4; font-weight: bold; }
-		QLabel#statusLabel { color: %5; }
-		QPushButton, #centralWidget QComboBox, QPlainTextEdit, QDialog QLineEdit, QDialog QListView {
-			background: %1; color: %2; border: 1px solid %3; border-radius: 6px;
+void ReaderText::showEvent(QShowEvent* event)
+{
+	QPlainTextEdit::showEvent(event);
+	// 起動に時間がかかっても、文字送りは画面が見えてから始めます。
+	if (!event->spontaneous() && document()->isEmpty()) typeHint();
+}
+
+QRect ReaderText::ribbonArea() const { return { 0, 0, 16, viewport()->height() }; }
+
+void ReaderText::settle()
+{
+	finishLetters();
+	auto last = document()->lastBlock();
+	while (last.isValid() && last.text().trimmed().isEmpty()) last = last.previous();
+	now = { last.isValid() ? last.blockNumber() : -1, last.isValid() ? last.blockNumber() : -1 };
+	before = now;
+	travel.set(1);
+}
+
+void ReaderText::arrived(int characters)
+{
+	finishLetters();
+	const int end = document()->characterCount() - 1;
+	auto last = document()->findBlock(end), first = document()->findBlock(qMax(0, end - characters));
+	while (last.blockNumber() > first.blockNumber() && last.text().trimmed().isEmpty()) last = last.previous();
+	while (first.blockNumber() < last.blockNumber() && first.text().trimmed().isEmpty()) first = first.next();
+	before = now;
+	now = { first.blockNumber(), last.blockNumber() };
+	// 早送りのように続けて届く間は、動きを省いてすぐ読めるようにします。
+	const auto time = QDateTime::currentMSecsSinceEpoch();
+	const bool calm = time - lastArrival > 450 && isVisible() && animated();
+	lastArrival = time;
+	fresh = QTextCursor(first);
+	fresh.setPosition(last.position() + last.length() - 1, QTextCursor::KeepAnchor);
+	const int length = fresh.selectionEnd() - fresh.selectionStart();
+	travel.set(0);
+	travel.go(1, calm ? 460 : 0, Ease::Clock);
+	if (!calm || length > 400) return;
+	letters.set(0);
+	letters.go(1, qBound(260, 180 + length * 9, 620), Ease::Clock);
+}
+
+void ReaderText::finishLetters()
+{
+	if (!document()->isEmpty()) typing.stop();
+	if (letters.state() != QAbstractAnimation::Running) return;
+	letters.stop();
+	dressLetters(1);
+}
+
+void ReaderText::revealLetters() { dressLetters(letters.now()); }
+
+// 文字を10組に分け、前の組から順に濃くします。変えるのは表示の書式だけで、文書そのものは書き換えません。
+// 選択範囲として重ねると、境目の文字が先に見えてしまうため、構文の色分けと同じ方法で書式を付けます。
+void ReaderText::dressLetters(double part)
+{
+	const int start = fresh.selectionStart(), end = fresh.selectionEnd(), length = end - start;
+	if (!length) return;
+	constexpr int groups = 10;
+	for (auto block = document()->findBlock(start); block.isValid() && block.position() < end; block = block.next())
+	{
+		QVector<QTextLayout::FormatRange> ranges;
+		for (int i = 0; i < groups && part < 1; ++i)
+		{
+			const int from = qMax(start + length * i / groups, block.position());
+			const int to = qMin(start + length * (i + 1) / groups, block.position() + block.length() - 1);
+			const double shown = stage(part, i * .55 / groups, .45, Ease::Enter);
+			if (from >= to || shown >= 1) continue;
+			QTextCharFormat format;
+			format.setForeground(faded(theme().ink, shown));
+			ranges << QTextLayout::FormatRange{ from - block.position(), to - from, format };
 		}
-		QPlainTextEdit { border-radius: 10px; selection-background-color: %4; selection-color: %6; }
-		QPushButton { padding: 7px 14px; }
-		QDialog QLineEdit { padding: 6px 10px; }
-		QDialog QListView { padding: 6px; outline: none; }
-		QDialog QListView::item { border-radius: 6px; }
-		QDialog QListView::item:hover { background: %8; }
-		QLabel#emptyList { color: %5; }
-		QDialog QListView::item:selected { background: %4; color: %6; }
-		QDialog QPushButton { min-width: 64px; }
-		#centralWidget QComboBox { padding: 7px 26px 7px 12px; }
-		#centralWidget QComboBox::drop-down { width: 26px; border: none; }
-		#centralWidget QComboBox::down-arrow { image: none; }
-		#centralWidget QComboBox QAbstractItemView { background: %7; color: %2; selection-background-color: %4; selection-color: %6; }
-		#centralWidget QComboBox QAbstractItemView::item { min-height: 28px; padding: 0 6px; }
-		QPushButton:disabled, #centralWidget QComboBox:disabled { color: %5; background: transparent; }
-		QPushButton:enabled:hover, #centralWidget QComboBox:enabled:hover { border-color: %4; background: %8; }
-		QPushButton:pressed { background: %7; }
-		QPushButton:checked, QPushButton:checked:hover { color: %4; border-color: %4; background: %10; }
-		QPushButton::menu-indicator { subcontrol-origin: padding; subcontrol-position: right center; right: 9px; }
-		QPushButton#attachButton { font-weight: bold; }
-		QPushButton#attachButton[primary="true"], QDialog QPushButton:default:enabled { background: %4; color: %6; border-color: %4; font-weight: bold; }
-		QPushButton#attachButton[primary="true"]:hover, QDialog QPushButton:default:enabled:hover { background: %9; }
-		QPushButton:focus, #centralWidget QComboBox:focus, QPlainTextEdit:focus, QDialog QLineEdit:focus, QDialog QListView:focus { border-color: %4; }
-		QPushButton#attachButton[primary="true"]:focus, QDialog QPushButton:default:focus { border: 2px solid %2; padding: 6px 12px; }
-		QCheckBox { spacing: 7px; margin-left: 5px; }
-		QCheckBox::indicator { width: 16px; height: 16px; }
-		QCheckBox:hover, QCheckBox:focus { color: %4; }
-	)").arg(dark ? "rgba(255,255,255,9)" : "rgba(0,0,22,7)", ink.name(),
-		dark ? "rgba(255,255,255,36)" : "rgba(0,0,32,34)", gold.name(), muted.name(),
-		onGold.name(), surface.name(), dark ? "rgba(255,255,255,18)" : "rgba(67,42,5,20)",
-		gold.darker(106).name()).arg(dark ? "rgba(212,180,131,44)" : "rgba(128,97,51,34)"));
-	// 配色を設定し直すと、本文と案内文の文字が起動時のものに戻るため、変更前の文字を設定し直します。
-	textOutput->setFont(reading);
-	textOutput->viewport()->setFont(reading);
-	centralWidget->update();
+		block.layout()->setFormats(ranges);
+	}
+	document()->markContentsDirty(start, length);
+}
+
+void ReaderText::paintEvent(QPaintEvent* event)
+{
+	QPlainTextEdit::paintEvent(event);
+	QPainter painter(viewport());
+	painter.setRenderHint(QPainter::Antialiasing);
+	if (document()->isEmpty()) paintHint(painter);
+	else if (event->rect().left() < ribbonArea().right()) paintRibbon(painter);
+}
+
+// 進む側の端が先に伸び、あとから反対の端が追いつきます。
+void ReaderText::paintRibbon(QPainter& painter)
+{
+	const auto visible = firstVisibleBlock().blockNumber();
+	if (now.first < 0 || qAbs(now.first - visible) > 300) return; // 離れた場所の計算は重いので、見えないときは省きます。
+	const auto edge = [this](int number, bool bottom) {
+		const auto box = blockBoundingGeometry(document()->findBlockByNumber(number)).translated(contentOffset());
+		return bottom ? box.bottom() - 4 : box.top() + 4;
+	};
+	double top = edge(now.first, false), bottom = edge(now.last, true);
+	if (travel.now() < 1 && before.first >= 0 && qAbs(before.first - visible) <= 300)
+	{
+		bottom = mix(edge(before.last, true), bottom, stage(travel.now(), 0, .6, Ease::Enter));
+		top = mix(edge(before.first, false), top, stage(travel.now(), .1, .9, Ease::Glide));
+	}
+	else if (travel.now() < 1) bottom = mix(top, bottom, stage(travel.now(), 0, .8, Ease::Enter));
+	if (bottom < 0 || top > viewport()->height()) return;
+	QLinearGradient colors(0, top, 0, bottom);
+	colors.setColorAt(0, theme().violet);
+	colors.setColorAt(1, theme().sky);
+	painter.setPen(Qt::NoPen);
+	painter.setBrush(colors);
+	painter.drawRoundedRect(QRectF(QPointF(8, top), QPointF(11, bottom)), 1.5, 1.5);
+}
+
+void ReaderText::paintHint(QPainter& painter)
+{
+	const bool moving = typing.state() == QAbstractAnimation::Running;
+	const double ms = moving ? typing.now() : 1e9;
+	const double margin = document()->documentMargin();
+	const int shown = qBound(0, int(ms / LetterTime) + 1, hint.size());
+	const int settled = qBound(0, int((ms - FadeTime) / LetterTime), hint.size());
+	QVector<QTextLayout::FormatRange> ranges;
+	const auto colored = [&](int from, int count, double part) {
+		QTextCharFormat format;
+		format.setForeground(faded(theme().second, part));
+		if (count > 0) ranges << QTextLayout::FormatRange{ from, count, format };
+	};
+	colored(0, settled, 1);
+	for (int i = settled; i < shown; ++i) colored(i, 1, stage(ms, i * LetterTime, FadeTime, Ease::Enter));
+	colored(shown, hint.size() - shown, 0);
+	QTextLayout layout(hint, font());
+	layout.setFormats(ranges);
+	QTextOption option;
+	option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+	layout.setTextOption(option);
+	layout.beginLayout();
+	double y = 0;
+	for (auto line = layout.createLine(); line.isValid(); line = layout.createLine())
+	{
+		line.setLineWidth(qMax(40., viewport()->width() - 2 * margin));
+		line.setPosition({ 0, y });
+		y += line.height();
+	}
+	layout.endLayout();
+	hintArea = { 0, 0, viewport()->width(), int(std::ceil(margin + y)) + 1 };
+	const QPointF corner(margin, margin);
+	layout.draw(&painter, corner);
+	// 読み物の画面にある「次へ」の印。3度弾んでから止まります。
+	const double after = ms - hint.size() * LetterTime - FadeTime;
+	if (after < 0 || hint.isEmpty()) return;
+	const auto line = layout.lineForTextPosition(hint.size() - 1);
+	const double size = fontMetrics().height() * .17, come = stage(after, 0, 260, Ease::Enter);
+	const QPointF tip = corner + QPointF(line.cursorToX(hint.size()) + size * 2.6, line.y() + line.ascent() - size * .2 - size * 1.5 * std::abs(swing(after, 800, 1900)) * come);
+	painter.setPen(Qt::NoPen);
+	painter.setBrush(faded(theme().gold, come));
+	painter.drawPolygon(QPolygonF() << tip << tip + QPointF(-size, -size * 1.5) << tip + QPointF(size, -size * 1.5));
 }

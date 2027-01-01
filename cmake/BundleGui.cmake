@@ -9,10 +9,10 @@ if(EXISTS "${DESTINATION}")
     message(FATAL_ERROR "保存先は新しいフォルダーを指定してください。既存のファイルは変更しません。")
 endif()
 
-set(files MojiChan.exe texthook.dll Qt5Core.dll Qt5Gui.dll Qt5Widgets.dll Qt5WinExtras.dll
-    platforms/qwindows.dll imageformats/qico.dll translations/qtbase_ja.qm)
+set(files MojiChan.exe texthook.dll Qt5Core.dll Qt5Gui.dll Qt5Widgets.dll
+    platforms/qwindows.dll translations/qtbase_ja.qm msvcp140.dll vcruntime140.dll)
 set(files_x86 ${files} LoaderDll.dll LocaleEmulator.dll)
-set(files_x64 ${files})
+set(files_x64 ${files} vcruntime140_1.dll)
 set(dest_x86 "${DESTINATION}")
 set(dest_x64 "${DESTINATION}/runtime/x64")
 

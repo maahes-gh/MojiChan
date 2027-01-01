@@ -14,7 +14,7 @@ list(APPEND _qt_locations
     "C:/Qt/5.13.2/${_qt_kit}"
 )
 
-find_package(Qt5 5.13 CONFIG REQUIRED COMPONENTS Core Widgets WinExtras
+find_package(Qt5 5.13 CONFIG REQUIRED COMPONENTS Core Widgets
     PATHS ${_qt_locations})
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 set(CMAKE_AUTOUIC ON)

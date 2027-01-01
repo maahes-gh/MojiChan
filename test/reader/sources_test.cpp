@@ -1,4 +1,5 @@
 #include "../../analysis/sources.h"
+#include <QElapsedTimer>
 #include <QStringList>
 #include <cstdio>
 #include <initializer_list>
@@ -94,6 +95,12 @@ int main()
 	// ゲームごとに別々に選びます。
 	const auto results2 = Moji::assess({ clean, source(12, [](const QString& s) { return s + s; }, 2) });
 	CHECK(results2.at(0).recommended && results2.at(1).recommended);
+	// 同じ文字が続く長い文でも、判定に時間をかけません。以前はこの1,000件に10秒近くかかっていました。
+	QElapsedTimer timer;
+	timer.start();
+	for (int i = 0; i < 1000; ++i) Moji::measure(QString(u8"あい").repeated(80));
+	std::printf("1000 worst lines: %lld ms\n", timer.elapsed());
+	CHECK(timer.elapsed() < 2000);
 	std::puts("OK");
 	return 0;
 }
